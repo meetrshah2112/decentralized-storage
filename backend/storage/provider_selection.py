@@ -65,3 +65,44 @@ def select_best_provider_node(file_size):
         eligible_nodes,
         key=calculate_provider_score,
     )
+
+
+def select_provider_node_for_chunk(
+    chunk_size,
+    excluded_node_ids=None,
+):
+    """
+    Select the highest-scoring eligible provider that
+    has not already been used for the current file.
+
+    If all eligible providers have already been used,
+    allow reuse of the best provider.
+    """
+
+    eligible_nodes = get_active_provider_nodes(
+        chunk_size
+    )
+
+    if not eligible_nodes:
+        return None
+
+    excluded_node_ids = excluded_node_ids or set()
+
+    available_nodes = [
+        node
+        for node in eligible_nodes
+        if node.id not in excluded_node_ids
+    ]
+
+    if available_nodes:
+        return max(
+            available_nodes,
+            key=calculate_provider_score,
+        )
+
+    # All eligible providers have already been used.
+    # Reuse the highest-scoring provider.
+    return max(
+        eligible_nodes,
+        key=calculate_provider_score,
+    )

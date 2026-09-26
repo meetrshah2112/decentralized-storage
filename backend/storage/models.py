@@ -274,6 +274,56 @@ class UploadedFile(models.Model):
     @property
     def gateway_url(self):
         return None
-    
-    
-    
+
+class FileChunk(models.Model):
+
+    uploaded_file = models.ForeignKey(
+        UploadedFile,
+        on_delete=models.CASCADE,
+        related_name="chunks",
+    )
+
+    chunk_index = models.PositiveIntegerField()
+
+    cid = models.CharField(
+        max_length=255,
+    )
+
+    provider_node = models.ForeignKey(
+        StorageNode,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stored_chunks",
+    )
+
+    chunk_size = models.BigIntegerField(
+        default=0,
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+
+        ordering = [
+            "chunk_index",
+        ]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "uploaded_file",
+                    "chunk_index",
+                ],
+                name="unique_file_chunk_index",
+            )
+        ]
+
+    def __str__(self):
+
+        return (
+            f"{self.uploaded_file.original_filename} "
+            f"- Chunk {self.chunk_index}"
+        )

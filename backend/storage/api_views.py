@@ -1,10 +1,9 @@
 from datetime import timedelta
 import io
-
 from django.contrib.auth.models import User
 from django.http import HttpResponse
 from django.utils import timezone
-
+from .chunking import split_data, combine_chunks
 from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
@@ -17,7 +16,10 @@ from .encryption import (
     decrypt_file,
 )
 
-from .provider_selection import select_best_provider_node
+from .provider_selection import (
+    select_best_provider_node,
+    select_provider_node_for_chunk,
+)
 
 from .provider_agent_client import (
     upload_file_to_provider,
@@ -27,6 +29,7 @@ from .provider_agent_client import (
 from .models import (
     StorageNode,
     UploadedFile,
+    FileChunk,
     UserProfile,
 )
 
@@ -216,26 +219,7 @@ def api_file_upload(request):
         )
 
     uploaded_file = serializer.validated_data["file"]
-
-    # --------------------------------------------------------
-    # Select provider
-    # --------------------------------------------------------
-
-    provider_node = select_best_provider_node(
-        uploaded_file.size
-    )
-
-    if not provider_node:
-        return Response(
-            {
-                "success": False,
-                "message": (
-                    "No active provider node available. "
-                    "Please try again later."
-                ),
-            },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
+    
 
     try:
 
@@ -254,6 +238,16 @@ def api_file_upload(request):
         )
 
         # ----------------------------------------------------
+        # Split encrypted data into chunks
+        # ----------------------------------------------------
+
+        chunks = split_data(encrypted_data)
+
+        print(f"Encrypted file size: {len(encrypted_data)} bytes")
+        print(f"Number of chunks: {len(chunks)}")
+        print(f"Chunk sizes: {[len(chunk) for chunk in chunks]}")
+
+        # ----------------------------------------------------
         # Protect the file encryption key
         # ----------------------------------------------------
 
@@ -262,34 +256,97 @@ def api_file_upload(request):
         )
 
         # ----------------------------------------------------
-        # Create encrypted file object
+        # Upload encrypted chunks to provider nodes
         # ----------------------------------------------------
 
-        encrypted_file = io.BytesIO(
-            encrypted_data
-        )
+        chunk_records = []
 
-        encrypted_file.name = uploaded_file.name
+        used_provider_ids = set()
 
-        # ----------------------------------------------------
-        # Upload encrypted file to provider
-        # ----------------------------------------------------
+        for chunk_index, chunk_data in enumerate(chunks):
 
-        provider_result = upload_file_to_provider(
-            provider_node=provider_node,
-            file_obj=encrypted_file,
-            filename=uploaded_file.name,
-        )
+            # ------------------------------------------------
+            # Select provider for this chunk
+            # ------------------------------------------------
 
-        cid = provider_result["cid"]
+            provider_node = select_provider_node_for_chunk(
+                chunk_size=len(chunk_data),
+                excluded_node_ids=used_provider_ids,
+            )
+
+            if not provider_node:
+
+                return Response(
+                    {
+                        "success": False,
+                        "message": (
+                            f"No active provider node available "
+                            f"for chunk {chunk_index}."
+                        ),
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+            # ------------------------------------------------
+            # Mark provider as used
+            # ------------------------------------------------
+
+            used_provider_ids.add(
+                provider_node.id
+            )
+
+            # ------------------------------------------------
+            # Create chunk file
+            # ------------------------------------------------
+
+            chunk_file = io.BytesIO(
+                chunk_data
+            )
+
+            chunk_file.name = (
+                f"{uploaded_file.name}.chunk{chunk_index}"
+            )
+
+            # ------------------------------------------------
+            # Upload chunk
+            # ------------------------------------------------
+
+            provider_result = upload_file_to_provider(
+                provider_node=provider_node,
+                file_obj=chunk_file,
+                filename=chunk_file.name,
+            )
+
+            chunk_cid = provider_result["cid"]
+
+            # ------------------------------------------------
+            # Store chunk metadata temporarily
+            # ------------------------------------------------
+
+            chunk_records.append(
+                {
+                    "chunk_index": chunk_index,
+                    "cid": chunk_cid,
+                    "size": len(chunk_data),
+                    "provider_node": provider_node,
+                }
+            )
+
+            print(
+                f"Uploaded chunk {chunk_index} "
+                f"to provider {provider_node.id}: "
+                f"{chunk_cid}"
+            )
 
         # ----------------------------------------------------
         # Save metadata
         # ----------------------------------------------------
 
+        cid = chunk_records[0]["cid"]
+
         saved_file = UploadedFile.objects.create(
             owner=request.user,
-            provider_node=provider_node,
+            provider_node=chunk_records[0]["provider_node"],
             original_filename=uploaded_file.name,
             cid=cid,
             file_size=uploaded_file.size,
@@ -299,6 +356,20 @@ def api_file_upload(request):
             file_nonce=file_nonce,
             is_encrypted=True,
         )
+
+        # ----------------------------------------------------
+        # Save chunk metadata
+        # ----------------------------------------------------
+
+        for chunk_record in chunk_records:
+
+            FileChunk.objects.create(
+                uploaded_file=saved_file,
+                chunk_index=chunk_record["chunk_index"],
+                cid=chunk_record["cid"],
+                provider_node=chunk_record["provider_node"],
+                chunk_size=chunk_record["size"],
+            )
 
         # ----------------------------------------------------
         # Update consumer storage
@@ -315,33 +386,53 @@ def api_file_upload(request):
             ]
         )
 
+
         # ----------------------------------------------------
         # Update provider storage
         # ----------------------------------------------------
 
-        provider_node.storage_used += uploaded_file.size
+        provider_storage = {}
 
-        provider_node.save(
-            update_fields=[
-                "storage_used",
-                "updated_at",
-            ]
-        )
+        for chunk_record in chunk_records:
 
-        # ----------------------------------------------------
-        # Update provider contribution
-        # ----------------------------------------------------
+            provider = chunk_record["provider_node"]
 
-        provider_profile = provider_node.owner.profile
+            if provider.id not in provider_storage:
+                provider_storage[provider.id] = {
+                    "provider": provider,
+                    "size": 0,
+                }
 
-        provider_profile.storage_contributed += uploaded_file.size
+            provider_storage[provider.id]["size"] += (
+                chunk_record["size"]
+            )
 
-        provider_profile.save(
-            update_fields=[
-                "storage_contributed",
-                "updated_at",
-            ]
-        )
+        for provider_data in provider_storage.values():
+
+            provider = provider_data["provider"]
+            chunk_size = provider_data["size"]
+
+            provider.storage_used += chunk_size
+
+            provider.save(
+                update_fields=[
+                    "storage_used",
+                    "updated_at",
+                ]
+            )
+
+            provider_profile = provider.owner.profile
+
+            provider_profile.storage_contributed += (
+                chunk_size
+            )
+
+            provider_profile.save(
+                update_fields=[
+                    "storage_contributed",
+                    "updated_at",
+                ]
+            )
 
         # ----------------------------------------------------
         # Serialize response
@@ -455,12 +546,38 @@ def api_file_download(request, file_id):
     try:
 
         # ----------------------------------------------------
-        # Download encrypted data from provider/IPFS
+        # Download all encrypted chunks from provider/IPFS
         # ----------------------------------------------------
 
-        file_content = download_file_from_provider(
-            provider_node=uploaded_file.provider_node,
-            cid=uploaded_file.cid,
+        file_chunks = uploaded_file.chunks.order_by(
+            "chunk_index"
+        )
+
+        chunks = []
+
+        for file_chunk in file_chunks:
+
+            chunk_data = download_file_from_provider(
+                provider_node=file_chunk.provider_node,
+                cid=file_chunk.cid,
+            )
+
+            chunks.append(chunk_data)
+
+            print(
+                f"Downloaded chunk {file_chunk.chunk_index}: "
+                f"{len(chunk_data)} bytes"
+            )
+
+        # ----------------------------------------------------
+        # Reconstruct encrypted file
+        # ----------------------------------------------------
+
+        file_content = combine_chunks(chunks)
+
+        print(
+            f"Reconstructed encrypted file: "
+            f"{len(file_content)} bytes"
         )
 
         # ----------------------------------------------------
