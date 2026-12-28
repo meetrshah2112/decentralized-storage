@@ -10,6 +10,7 @@ from .models import (
     UploadedFile,
     StorageNode,
 )
+from .services import copies_available, node_names
 
 
 # ============================================================
@@ -180,7 +181,15 @@ class UploadedFileSerializer(
 
     gateway_url = serializers.ReadOnlyField()
 
-    provider_node_name = (
+    provider_nodes = (
+        serializers.SerializerMethodField()
+    )
+
+    chunk_count = (
+        serializers.SerializerMethodField()
+    )
+
+    copies_available = (
         serializers.SerializerMethodField()
     )
 
@@ -202,8 +211,10 @@ class UploadedFileSerializer(
             "file_size_mb",
             "content_type",
             "gateway_url",
-            "provider_node",
-            "provider_node_name",
+            "provider_nodes",
+            "chunk_count",
+            "copies_available",
+            "replication_factor",
             "uploaded_at",
         ]
 
@@ -249,13 +260,49 @@ class UploadedFileSerializer(
 
         return url
 
-    def get_provider_node_name(self, obj):
+    def get_provider_nodes(self, obj):
 
-        if obj.provider_node:
+        return node_names(obj)
 
-            return obj.provider_node.display_name
+    def get_chunk_count(self, obj):
 
-        return None
+        return len(obj.chunks.all())
+
+    def get_copies_available(self, obj):
+
+        return copies_available(obj)
+
+
+class UploadedFileDetailSerializer(
+    UploadedFileSerializer
+):
+    """Adds where every chunk is stored."""
+
+    chunks = serializers.SerializerMethodField()
+
+    class Meta(UploadedFileSerializer.Meta):
+
+        fields = UploadedFileSerializer.Meta.fields + [
+            "chunks",
+        ]
+
+    def get_chunks(self, obj):
+
+        return [
+            {
+                "index": chunk.index,
+                "cid": chunk.cid,
+                "size": chunk.size,
+                "nodes": [
+                    {
+                        "name": replica.provider_node.display_name,
+                        "available": replica.provider_node.available,
+                    }
+                    for replica in chunk.replicas.all()
+                ],
+            }
+            for chunk in obj.chunks.all()
+        ]
 
 
 # ============================================================

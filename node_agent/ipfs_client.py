@@ -2,7 +2,23 @@ import json
 
 import requests
 
-IPFS_API = "http://127.0.0.1:5001/api/v0"
+from config import IPFS_API_URL
+
+IPFS_API = f"{IPFS_API_URL}/api/v0"
+
+# Fixed, because Kubo's defaults differ between versions and settings. All
+# copies of a chunk must get the same CID on every provider.
+ADD_OPTIONS = {
+    "cid-version": "1",
+    "hash": "sha2-256",
+    "raw-leaves": "true",
+    "chunker": "size-1048576",
+    "pin": "true",
+}
+
+
+class NotStored(Exception):
+    pass
 
 
 def ipfs_available():
@@ -54,6 +70,7 @@ def add_file_to_ipfs(file_storage):
     try:
         response = requests.post(
             f"{IPFS_API}/add",
+            params=ADD_OPTIONS,
             files={
                 "file": (
                     file_storage.filename,
@@ -69,24 +86,6 @@ def add_file_to_ipfs(file_storage):
 
     except requests.RequestException as error:
         raise Exception(f"IPFS add failed: {error}")
-
-
-def get_file_from_ipfs(cid):
-    try:
-        response = requests.post(
-            f"{IPFS_API}/cat",
-            params={
-                "arg": cid,
-            },
-            timeout=120,
-        )
-
-        response.raise_for_status()
-
-        return response.content
-
-    except requests.RequestException as error:
-        raise Exception(f"IPFS cat failed: {error}")
 
 
 def ipfs_command(command, params):
@@ -105,6 +104,19 @@ def ipfs_command(command, params):
         raise Exception(f"IPFS {command} failed: {message}")
 
     return response
+
+
+def get_file_from_ipfs(cid):
+    # Offline: if this node lost its copy, the backend asks another provider
+    # instead of waiting for a search of the public IPFS network.
+    try:
+        return ipfs_command("cat", {"arg": cid, "offline": "true"}).content
+
+    except Exception as error:
+        if "not found" in str(error) or "could not find" in str(error):
+            raise NotStored(f"{cid} is not stored on this node.") from error
+
+        raise
 
 
 def delete_from_ipfs(cid):

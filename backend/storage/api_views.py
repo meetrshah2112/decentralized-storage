@@ -1,6 +1,8 @@
 from datetime import timedelta
 
 from django.contrib.auth.models import User
+from django.db.models import Count, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from rest_framework import status
@@ -14,6 +16,7 @@ from .provider_agent_client import ProviderAgentError
 from .services import (
     NoProviderAvailable,
     file_response,
+    files_with_locations,
     remove_file,
     store_file,
 )
@@ -30,9 +33,23 @@ from .serializers import (
     RegisterSerializer,
     LoginSerializer,
     UploadedFileSerializer,
+    UploadedFileDetailSerializer,
     FileUploadSerializer,
     StorageNodeSerializer,
 )
+
+
+def file_totals():
+    """Number of stored files and their size, not counting extra copies."""
+
+    totals = UploadedFile.objects.filter(
+        status=UploadedFile.READY,
+    ).aggregate(
+        files=Count("id"),
+        size=Coalesce(Sum("file_size"), 0),
+    )
+
+    return totals["files"], totals["size"]
 
 
 def error_response(message, status_code):
@@ -156,9 +173,7 @@ def api_me(request):
 @permission_classes([IsAuthenticated])
 def api_file_list(request):
 
-    files = UploadedFile.objects.filter(
-        owner=request.user,
-    ).order_by("-uploaded_at")
+    files = files_with_locations(request.user)
 
     serializer = UploadedFileSerializer(
         files,
@@ -171,7 +186,7 @@ def api_file_list(request):
     return Response(
         {
             "success": True,
-            "count": files.count(),
+            "count": len(files),
             "files": serializer.data,
         }
     )
@@ -227,8 +242,7 @@ def api_file_upload(request):
         {
             "success": True,
             "message": (
-                "File encrypted and uploaded successfully "
-                "to selected provider node."
+                "File encrypted and uploaded successfully."
             ),
             "file": response_serializer.data,
         },
@@ -244,24 +258,17 @@ def api_file_upload(request):
 @permission_classes([IsAuthenticated])
 def api_file_detail(request, file_id):
 
-    try:
+    uploaded_file = files_with_locations(request.user).filter(
+        id=file_id,
+    ).first()
 
-        uploaded_file = UploadedFile.objects.get(
-            id=file_id,
-            owner=request.user,
+    if not uploaded_file:
+        return error_response(
+            "File not found.",
+            status.HTTP_404_NOT_FOUND,
         )
 
-    except UploadedFile.DoesNotExist:
-
-        return Response(
-            {
-                "success": False,
-                "message": "File not found.",
-            },
-            status=status.HTTP_404_NOT_FOUND,
-        )
-
-    serializer = UploadedFileSerializer(
+    serializer = UploadedFileDetailSerializer(
         uploaded_file,
         context={
             "request": request,
@@ -285,18 +292,13 @@ def serve_file(request, file_id, as_attachment):
     uploaded_file = UploadedFile.objects.filter(
         id=file_id,
         owner=request.user,
+        status=UploadedFile.READY,
     ).first()
 
     if not uploaded_file:
         return error_response(
             "File not found.",
             status.HTTP_404_NOT_FOUND,
-        )
-
-    if not uploaded_file.provider_node:
-        return error_response(
-            "Provider node is not available.",
-            status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
     try:
@@ -340,6 +342,7 @@ def api_file_delete(request, file_id):
     uploaded_file = UploadedFile.objects.filter(
         id=file_id,
         owner=request.user,
+        status=UploadedFile.READY,
     ).first()
 
     if not uploaded_file:
@@ -604,12 +607,7 @@ def api_network_stats(request):
         last_heartbeat__gte=active_since,
     ).count()
 
-    total_files = UploadedFile.objects.count()
-
-    total_storage_used = sum(
-        file.file_size
-        for file in UploadedFile.objects.all()
-    )
+    total_files, total_storage_used = file_totals()
 
     return Response(
         {
@@ -660,12 +658,7 @@ def api_admin_stats(request):
 
     total_nodes = StorageNode.objects.count()
 
-    total_files = UploadedFile.objects.count()
-
-    total_storage_used = sum(
-        file.file_size
-        for file in UploadedFile.objects.all()
-    )
+    total_files, total_storage_used = file_totals()
 
     return Response(
         {

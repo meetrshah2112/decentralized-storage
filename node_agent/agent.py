@@ -5,6 +5,8 @@ import time
 from heartbeat import send_heartbeat
 
 from config import (
+    AGENT_CERT_FILE,
+    AGENT_KEY_FILE,
     BACKEND_URL,
     NODE_TOKEN,
     HEARTBEAT_INTERVAL,
@@ -45,6 +47,9 @@ def main():
             "BACKEND_URL and NODE_TOKEN must be set in node_agent/.env. "
             "Copy them from your Provider dashboard."
         )
+
+    if bool(AGENT_CERT_FILE) != bool(AGENT_KEY_FILE):
+        sys.exit("Set both AGENT_CERT_FILE and AGENT_KEY_FILE, or neither.")
 
     print("=" * 50)
     print("Decentralized Storage Node Agent")

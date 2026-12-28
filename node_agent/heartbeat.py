@@ -1,6 +1,7 @@
 import requests
 
 from config import (
+    BACKEND_CA_FILE,
     BACKEND_URL,
     NODE_UUID,
     NODE_TOKEN,
@@ -59,9 +60,15 @@ def send_heartbeat():
             url,
             data=payload,
             timeout=10,
+            verify=BACKEND_CA_FILE or True,
+            allow_redirects=False,
         )
 
         print(f"Status Code   : {response.status_code}")
+
+        if response.is_redirect:
+            print("BACKEND_URL must be the backend's https:// address.")
+            return
 
         try:
             result = response.json()

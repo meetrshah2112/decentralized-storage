@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/useAuth';
 import { filesApi, providerApi } from '../lib/api';
 import { formatBytes, formatDate, fileExtensionIcon } from '../lib/format';
 import AppTopbar from '../components/AppTopbar';
+import ChunkMap from '../components/ChunkMap';
 import '../styles/theme.css';
 import '../styles/app.css';
 
@@ -14,6 +15,22 @@ function fileTypeLabel(contentType) {
   return (parts[1] || parts[0]).toUpperCase();
 }
 
+function CopiesBadge({ file }) {
+  const { copies_available: available, replication_factor: wanted } = file;
+
+  if (available === 0) {
+    return <span className="badge-dot danger"><span className="dot" />Unavailable</span>;
+  }
+  return (
+    <span
+      className={`badge-dot ${available < wanted ? 'warning' : 'success'}`}
+      title={available < wanted ? 'More copies are added when enough providers are online.' : undefined}
+    >
+      <span className="dot" />{available} of {wanted}
+    </span>
+  );
+}
+
 export default function Dashboard() {
   const { user, refreshUser } = useAuth();
 
@@ -22,6 +39,7 @@ export default function Dashboard() {
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [toast, setToast] = useState(null); // { type, message }
+  const [openFileId, setOpenFileId] = useState(null);
   const [becomingProvider, setBecomingProvider] = useState(false);
 
   const fileInputRef = useRef(null);
@@ -131,7 +149,7 @@ export default function Dashboard() {
         <div className="app-page-header">
           <h1 className="app-page-title">Your files</h1>
           <p className="app-page-sub">
-            Every file is AES-256-GCM encrypted by the server before it is stored on an IPFS provider node.
+            Every file is AES-256-GCM encrypted by the server, split into chunks, and stored on several IPFS provider nodes.
           </p>
         </div>
 
@@ -224,14 +242,14 @@ export default function Dashboard() {
                 <div className="info-card-icon">🔐</div>
                 <div>
                   <p className="info-card-title">Encrypted before storage</p>
-                  <p className="info-card-text">The server encrypts your file with its own key, then sends it to a provider node running IPFS, which returns a unique content identifier (CID).</p>
+                  <p className="info-card-text">The server encrypts your file with its own key in 4 MB chunks. Providers only ever receive encrypted chunks.</p>
                 </div>
               </div>
               <div className="info-card">
                 <div className="info-card-icon">🧩</div>
                 <div>
-                  <p className="info-card-title">CID-based storage</p>
-                  <p className="info-card-text">The CID is derived from the stored content. Each upload has its own encryption key, so uploading a file twice gives two different CIDs.</p>
+                  <p className="info-card-title">Copies on several providers</p>
+                  <p className="info-card-text">Each chunk is stored on more than one provider and identified by its content (CID). If a provider goes offline, your file still downloads and the lost copies are recreated.</p>
                 </div>
               </div>
             </div>
@@ -256,7 +274,7 @@ export default function Dashboard() {
           <div className="section-heading">
             <div>
               <h2 className="panel-title">Stored files</h2>
-              <p className="panel-sub">Files you've uploaded, encrypted and pinned on a provider node.</p>
+              <p className="panel-sub">Files you've uploaded. Select the chunk count to see where each part is stored.</p>
             </div>
             <span className="badge-dot neutral">{files.length} files</span>
           </div>
@@ -275,15 +293,16 @@ export default function Dashboard() {
                   <tr>
                     <th>Name</th>
                     <th>Size</th>
-                    <th>Node</th>
+                    <th>Copies</th>
                     <th>Uploaded</th>
-                    <th>CID</th>
+                    <th>Chunks</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {files.map((f) => (
-                    <tr key={f.id}>
+                    <Fragment key={f.id}>
+                    <tr>
                       <td>
                         <div className="file-name-cell">
                           <div className="file-icon">{fileExtensionIcon(f.original_filename)}</div>
@@ -294,10 +313,20 @@ export default function Dashboard() {
                         </div>
                       </td>
                       <td>{f.file_size_mb ? `${f.file_size_mb} MB` : formatBytes(f.file_size)}</td>
-                      <td>{f.provider_node_name || '—'}</td>
+                      <td><CopiesBadge file={f} /></td>
                       <td>{formatDate(f.uploaded_at)}</td>
-                      <td className="file-cid" title={f.cid}>
-                        {f.cid ? `${f.cid.slice(0, 10)}…` : '—'}
+                      <td>
+                        {f.chunk_count > 0 ? (
+                          <button
+                            className="chunk-toggle"
+                            aria-expanded={openFileId === f.id}
+                            onClick={() => setOpenFileId((id) => (id === f.id ? null : f.id))}
+                          >
+                            {f.chunk_count} {openFileId === f.id ? '▴' : '▾'}
+                          </button>
+                        ) : (
+                          <span className="file-cid" title={f.cid}>{f.cid.slice(0, 10)}…</span>
+                        )}
                       </td>
                       <td>
                         <div className="row-actions">
@@ -325,6 +354,12 @@ export default function Dashboard() {
                         </div>
                       </td>
                     </tr>
+                    {openFileId === f.id && (
+                      <tr>
+                        <td colSpan={6}><ChunkMap fileId={f.id} /></td>
+                      </tr>
+                    )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>

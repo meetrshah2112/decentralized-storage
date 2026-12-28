@@ -74,9 +74,9 @@
           <div class="card-body">
             <h5 class="mb-2">How it works</h5>
             <p class="text-muted mb-0">
-              The server encrypts your file with AES-256-GCM and sends it to a
-              provider's IPFS node, which returns a unique CID. The CID is used
-              to fetch and decrypt the file later.
+              The server encrypts your file with AES-256-GCM and splits it into
+              4 MB chunks. Every chunk is stored on several providers, so the
+              file stays available when one of them goes offline.
             </p>
           </div>
         </div>
@@ -88,8 +88,8 @@
             <h5 class="mb-2">CID Based Storage</h5>
             <p class="text-muted mb-0">
               A content identifier (CID) is derived from the stored content.
-              Every upload is encrypted with its own key, so uploading the same
-              file twice produces two different CIDs.
+              Each chunk has one. Every upload is encrypted with its own key, so uploading the same
+              file twice produces different CIDs.
             </p>
           </div>
         </div>
@@ -161,8 +161,12 @@
 
             <td>
               <code style="font-size: 13px">
-                {{ file.cid|slice:":18" }}...
+                {% if file.is_chunked %}{{ file.chunks.all.0.cid|slice:":18" }}{% else %}{{ file.cid|slice:":18" }}{% endif %}...
               </code>
+              {% if file.chunks.all|length > 1 %}
+              <br />
+              <small class="text-muted">+ {{ file.chunks.all|length|add:"-1" }} more chunks</small>
+              {% endif %}
             </td>
 
             <td>{{ file.file_size_mb }} MB</td>

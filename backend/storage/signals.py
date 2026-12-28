@@ -6,7 +6,7 @@ from .models import UserProfile
 
 
 @receiver(post_save, sender=User)
-def create_user_profile(sender, instance, created, **kwargs):
-    if created:
+def create_user_profile(sender, instance, created, raw=False, **kwargs):
+    # raw: loaddata brings the profiles along itself.
+    if created and not raw:
         UserProfile.objects.create(user=instance)
-

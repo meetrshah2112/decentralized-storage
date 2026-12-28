@@ -53,6 +53,13 @@ class UploadServerTests(unittest.TestCase):
             response = self.client.get("/download/?cid=Qm1", headers=AUTH)
         self.assertEqual(response.data, b"x")
 
+    def test_missing_content_is_a_404(self):
+        with patch.object(
+            upload_server, "get_file_from_ipfs", side_effect=ipfs_client.NotStored
+        ):
+            response = self.client.get("/download/?cid=Qm1", headers=AUTH)
+        self.assertEqual(response.status_code, 404)
+
     def test_paths_are_not_accepted_as_cids(self):
         response = self.client.get("/download/?cid=/ipns/example.com", headers=AUTH)
         self.assertEqual(response.status_code, 400)
@@ -72,7 +79,7 @@ class HeartbeatDeletionTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def beat(self, cids, ok=True):
-        response = Mock(ok=ok, status_code=200 if ok else 500)
+        response = Mock(ok=ok, status_code=200 if ok else 500, is_redirect=False)
         response.json.return_value = {"delete_cids": cids}
         with patch.object(heartbeat.requests, "post", return_value=response) as post:
             heartbeat.send_heartbeat()

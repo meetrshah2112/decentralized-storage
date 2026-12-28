@@ -846,3 +846,45 @@ a.brand-logo,
 a.brand-logo:visited {
   color: var(--text-1);
 }
+
+.badge-dot.warning {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.chunk-toggle {
+  padding: 4px 12px;
+  border: 1px solid rgba(0, 255, 204, 0.2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.chunk-toggle:hover { border-color: var(--accent); }
+
+.chunk-map {
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.chunk-row {
+  display: grid;
+  grid-template-columns: 48px 80px 130px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 0;
+}
+
+.chunk-nodes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

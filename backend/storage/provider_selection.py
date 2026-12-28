@@ -1,32 +1,26 @@
 from datetime import timedelta
 
+from django.conf import settings
+from django.db.models import F
 from django.utils import timezone
 
 from .models import StorageNode
 
 
-def get_active_provider_nodes(file_size):
-    active_since = timezone.now() - timedelta(seconds=60)
+def available_nodes():
+    """Nodes that can store and return content right now."""
 
-    nodes = StorageNode.objects.filter(
-        ipfs_status=True,
-        last_heartbeat__gte=active_since,
-    ).exclude(agent_api_url="")
+    now = timezone.now()
+    since = now - timedelta(seconds=settings.NODE_ONLINE_SECONDS)
 
-    eligible_nodes = []
-
-    for node in nodes:
-        allocated_remaining = node.allocated_storage - node.storage_used
-
-        if allocated_remaining < file_size:
-            continue
-
-        if node.available_storage < file_size:
-            continue
-
-        eligible_nodes.append(node)
-
-    return eligible_nodes
+    return (
+        StorageNode.objects.filter(
+            ipfs_status=True,
+            last_heartbeat__gte=since,
+        )
+        .exclude(agent_api_url="")
+        .select_related("owner__profile")
+    )
 
 
 def calculate_provider_score(node):
@@ -55,13 +49,25 @@ def calculate_provider_score(node):
     return score
 
 
-def select_best_provider_node(file_size):
-    eligible_nodes = get_active_provider_nodes(file_size)
+def rank_nodes(size, exclude=(), chunks_per_node=None):
+    """
+    Nodes with room for `size` bytes, best first.
 
-    if not eligible_nodes:
-        return None
+    Nodes holding fewer chunks of the same file come first, which spreads a
+    file over the network. The provider score decides between equals.
+    """
 
-    return max(
-        eligible_nodes,
-        key=calculate_provider_score,
+    chunks_per_node = chunks_per_node or {}
+
+    nodes = available_nodes().filter(
+        available_storage__gte=size,
+        allocated_storage__gte=F("storage_used") + size,
+    ).exclude(pk__in=exclude)
+
+    return sorted(
+        nodes,
+        key=lambda node: (
+            chunks_per_node.get(node.pk, 0),
+            -calculate_provider_score(node),
+        ),
     )

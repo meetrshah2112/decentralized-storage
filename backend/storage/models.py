@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -89,6 +90,12 @@ class StorageNode(models.Model):
         blank=True,
     )
 
+    # Last heartbeat that also reported a working IPFS node.
+    last_healthy_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
     is_online = models.BooleanField(
         default=False,
     )
@@ -152,7 +159,15 @@ class StorageNode(models.Model):
         if not self.last_heartbeat:
             return False
 
-        return (timezone.now() - self.last_heartbeat) < timedelta(seconds=60)
+        return (timezone.now() - self.last_heartbeat) < timedelta(
+            seconds=settings.NODE_ONLINE_SECONDS
+        )
+
+    @property
+    def available(self):
+        """Whether files can be fetched from this node right now."""
+
+        return self.online and self.ipfs_status and bool(self.agent_api_url)
 
     @property
     def available_storage_gb(self):
@@ -206,6 +221,20 @@ class StorageNode(models.Model):
 
 
 class UploadedFile(models.Model):
+    """
+    A stored file. Its content is in `chunks`.
+
+    Files from versions without chunking are one encrypted object instead,
+    described by `provider_node`, `cid` and `file_nonce`.
+    """
+
+    UPLOADING = "uploading"
+    READY = "ready"
+
+    STATUS_CHOICES = [
+        (UPLOADING, "Uploading"),
+        (READY, "Ready"),
+    ]
 
     owner = models.ForeignKey(
         User,
@@ -227,6 +256,17 @@ class UploadedFile(models.Model):
 
     cid = models.CharField(
         max_length=255,
+        blank=True,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=READY,
+    )
+
+    replication_factor = models.PositiveSmallIntegerField(
+        default=1,
     )
 
     file_size = models.BigIntegerField(
@@ -262,7 +302,11 @@ class UploadedFile(models.Model):
     )
 
     def __str__(self):
-        return f"{self.original_filename} - {self.cid}"
+        return f"{self.original_filename} ({self.owner.username})"
+
+    @property
+    def is_chunked(self):
+        return not self.cid
 
     @property
     def file_size_mb(self):
@@ -274,6 +318,70 @@ class UploadedFile(models.Model):
     @property
     def gateway_url(self):
         return None
+
+
+class FileChunk(models.Model):
+    """One separately encrypted piece of a file."""
+
+    file = models.ForeignKey(
+        UploadedFile,
+        on_delete=models.CASCADE,
+        related_name="chunks",
+    )
+
+    index = models.PositiveIntegerField()
+
+    cid = models.CharField(
+        max_length=255,
+    )
+
+    # Before encryption.
+    size = models.PositiveIntegerField()
+
+    nonce = models.BinaryField()
+
+    class Meta:
+        ordering = ["index"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["file", "index"],
+                name="unique_chunk_index",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Chunk {self.index} of file {self.file_id}"
+
+
+class ChunkReplica(models.Model):
+    """A copy of a chunk on one provider node."""
+
+    chunk = models.ForeignKey(
+        FileChunk,
+        on_delete=models.CASCADE,
+        related_name="replicas",
+    )
+
+    provider_node = models.ForeignKey(
+        StorageNode,
+        on_delete=models.CASCADE,
+        related_name="replicas",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["chunk", "provider_node"],
+                name="unique_chunk_replica",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.chunk} on {self.provider_node.display_name}"
 
 
 class PendingDeletion(models.Model):

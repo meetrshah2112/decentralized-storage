@@ -2,90 +2,177 @@
 File operations shared by the web views and the REST API.
 """
 
-import io
+from collections import Counter
+from datetime import timedelta
+from io import BytesIO
+from itertools import chain
 
+from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Sum
 from django.db.models.functions import Greatest
-from django.http import HttpResponse
+from django.http import StreamingHttpResponse
 from django.utils import timezone
 from django.utils.http import content_disposition_header
 
-from .encryption import decrypt_file, encrypt_file, protect_file_key
-from .models import PendingDeletion, StorageNode, UploadedFile, UserProfile
-from .provider_agent_client import (
-    download_file_from_provider,
-    upload_file_to_provider,
+from .encryption import (
+    decrypt_file,
+    encrypt_chunk,
+    generate_file_key,
+    protect_file_key,
+    recover_file_key,
 )
-from .provider_selection import select_best_provider_node
+from .models import (
+    ChunkReplica,
+    FileChunk,
+    PendingDeletion,
+    UploadedFile,
+    UserProfile,
+)
+from .provider_agent_client import (
+    ProviderAgentError,
+    download_file_from_provider,
+)
+from .provider_selection import rank_nodes
+from .replication import (
+    discard_copies,
+    fetch_chunk,
+    place_copies,
+    queue_deletion,
+    record_copies,
+    release_space,
+)
+
+# An upload still unfinished after this long was interrupted by a crash.
+STALE_UPLOAD = timedelta(hours=6)
 
 
 class NoProviderAvailable(Exception):
     pass
 
 
+# ============================================================
+# UPLOAD
+# ============================================================
+
 def store_file(owner, uploaded_file):
-    """Encrypt a file, store it on a provider and record it."""
+    """
+    Encrypt a file in chunks and store copies of each on several providers.
 
-    provider_node = select_best_provider_node(uploaded_file.size)
+    One copy is enough to succeed. Missing ones are added by the maintenance
+    worker once more providers are online.
+    """
 
-    if not provider_node:
+    size = uploaded_file.size
+
+    if not rank_nodes(min(size, settings.CHUNK_SIZE)):
         raise NoProviderAvailable(
             "No active provider node with enough storage is available. "
             "Please try again later."
         )
 
-    encrypted_data, file_key, file_nonce = encrypt_file(uploaded_file.read())
+    file_key = generate_file_key()
     encrypted_key, key_nonce = protect_file_key(file_key)
 
-    cid = upload_file_to_provider(
-        provider_node=provider_node,
-        file_obj=io.BytesIO(encrypted_data),
-        filename="encrypted.bin",  # the provider needs no real filename
-    )["cid"]
-
-    size = uploaded_file.size
+    with transaction.atomic():
+        record = UploadedFile.objects.create(
+            owner=owner,
+            original_filename=uploaded_file.name,
+            file_size=size,
+            content_type=uploaded_file.content_type or "",
+            encrypted_key=encrypted_key,
+            key_nonce=key_nonce,
+            is_encrypted=True,
+            replication_factor=settings.REPLICATION_FACTOR,
+            status=UploadedFile.UPLOADING,
+        )
+        UserProfile.objects.filter(user=owner).update(
+            storage_used=F("storage_used") + size,
+            updated_at=timezone.now(),
+        )
 
     try:
-        with transaction.atomic():
-            record = UploadedFile.objects.create(
-                owner=owner,
-                provider_node=provider_node,
-                original_filename=uploaded_file.name,
-                cid=cid,
-                file_size=size,
-                content_type=uploaded_file.content_type or "",
-                encrypted_key=encrypted_key,
-                key_nonce=key_nonce,
-                file_nonce=file_nonce,
-                is_encrypted=True,
-            )
+        store_chunks(record, uploaded_file, size, file_key)
 
-            now = timezone.now()
-
-            # F() keeps the totals right when uploads overlap.
-            UserProfile.objects.filter(user=owner).update(
-                storage_used=F("storage_used") + size,
-                updated_at=now,
-            )
-            StorageNode.objects.filter(pk=provider_node.pk).update(
-                storage_used=F("storage_used") + size,
-                updated_at=now,
-            )
-            UserProfile.objects.filter(user=provider_node.owner_id).update(
-                storage_contributed=F("storage_contributed") + size,
-                updated_at=now,
-            )
+        record.status = UploadedFile.READY
+        record.save(update_fields=["status"])
     except Exception:
-        # Without a record nobody can use the content, so don't leave it there.
-        queue_deletion(provider_node, cid)
+        remove_file(record)
         raise
 
     return record
 
 
-def read_file(record):
-    """Fetch a file from its provider and decrypt it."""
+def store_chunks(record, source, size, file_key):
+    """Read `source` chunk by chunk, so memory use does not grow with size."""
+
+    total = max(1, -(-size // settings.CHUNK_SIZE))
+    chunks_per_node = Counter()
+    failed_nodes = set()
+
+    for index in range(total):
+        data = source.read(settings.CHUNK_SIZE)
+        encrypted, nonce = encrypt_chunk(file_key, data, index, total)
+
+        cid, nodes = place_copies(
+            encrypted,
+            len(data),
+            record.replication_factor,
+            chunks_per_node=chunks_per_node,
+            failed_nodes=failed_nodes,
+        )
+
+        if not nodes:
+            raise NoProviderAvailable(
+                f"No provider could store chunk {index + 1} of {total}. "
+                "Please try again later."
+            )
+
+        try:
+            with transaction.atomic():
+                chunk = FileChunk.objects.create(
+                    file=record,
+                    index=index,
+                    cid=cid,
+                    size=len(data),
+                    nonce=nonce,
+                )
+                record_copies(chunk, nodes)
+        except Exception:
+            discard_copies(nodes, cid, len(data))
+            raise
+
+        chunks_per_node.update(node.pk for node in nodes)
+
+
+# ============================================================
+# DOWNLOAD
+# ============================================================
+
+def iterate_file(record):
+    """Yield the decrypted content piece by piece."""
+
+    if not record.is_chunked:
+        yield read_unchunked_file(record)
+        return
+
+    file_key = recover_file_key(record.encrypted_key, record.key_nonce)
+    chunks = list(record.chunks.all())
+
+    if sum(chunk.size for chunk in chunks) != record.file_size:
+        raise ProviderAgentError("Parts of this file are missing.")
+
+    failed_nodes = set()
+
+    for chunk in chunks:
+        yield fetch_chunk(chunk, file_key, len(chunks), failed_nodes)[1]
+
+
+def read_unchunked_file(record):
+    """Read a file stored by a version without chunking."""
+
+    if not record.provider_node:
+        raise ProviderAgentError("The provider node of this file was removed.")
 
     content = download_file_from_provider(
         provider_node=record.provider_node,
@@ -103,35 +190,78 @@ def read_file(record):
     return content
 
 
-def remove_file(record):
-    """Delete a file record and have its provider delete the content."""
+# ============================================================
+# DELETE
+# ============================================================
 
-    size = record.file_size
-    provider_node = record.provider_node
+def remove_file(record):
+    """Delete a file record and have the providers delete the content."""
 
     with transaction.atomic():
-        deleted, _ = UploadedFile.objects.filter(pk=record.pk).delete()
-
-        if not deleted:
-            return
-
-        now = timezone.now()
-
-        UserProfile.objects.filter(user=record.owner_id).update(
-            storage_used=Greatest(F("storage_used") - size, 0),
-            updated_at=now,
+        # Waits for a repair that is adding copies of this file.
+        record = (
+            UploadedFile.objects.select_for_update()
+            .filter(pk=record.pk)
+            .first()
         )
 
-        if provider_node:
-            StorageNode.objects.filter(pk=provider_node.pk).update(
-                storage_used=Greatest(F("storage_used") - size, 0),
-                updated_at=now,
+        if not record:
+            return
+
+        UserProfile.objects.filter(user=record.owner_id).update(
+            storage_used=Greatest(F("storage_used") - record.file_size, 0),
+            updated_at=timezone.now(),
+        )
+
+        remove_chunks(record)
+
+        if record.cid and record.provider_node_id:
+            release_space(record.provider_node_id, record.file_size)
+            queue_deletion(record.provider_node_id, record.cid)
+
+        record.delete()
+
+
+def remove_chunks(record):
+    replicas = ChunkReplica.objects.filter(chunk__file=record)
+
+    # In a fixed order, so that two deletions cannot block each other.
+    usage = (
+        replicas.values("provider_node")
+        .annotate(size=Sum("chunk__size"))
+        .order_by("provider_node")
+    )
+
+    for row in list(usage):
+        release_space(row["provider_node"], row["size"])
+
+    PendingDeletion.objects.bulk_create(
+        [
+            PendingDeletion(provider_node_id=node_id, cid=cid)
+            for node_id, cid in replicas.values_list(
+                "provider_node", "chunk__cid"
             )
-            queue_deletion(provider_node, record.cid)
+        ],
+        ignore_conflicts=True,
+    )
+
+    record.chunks.all().delete()
 
 
-def queue_deletion(provider_node, cid):
-    PendingDeletion.objects.get_or_create(provider_node=provider_node, cid=cid)
+def remove_interrupted_uploads():
+    """Clean up uploads that were cut off, for example by a server crash."""
+
+    stale = list(
+        UploadedFile.objects.filter(
+            status=UploadedFile.UPLOADING,
+            uploaded_at__lt=timezone.now() - STALE_UPLOAD,
+        )
+    )
+
+    for record in stale:
+        remove_file(record)
+
+    return len(stale)
 
 
 def sync_deletions(provider_node, confirmed_cids, limit=100):
@@ -143,16 +273,111 @@ def sync_deletions(provider_node, confirmed_cids, limit=100):
         pending.filter(cid__in=confirmed_cids).delete()
 
     # Unencrypted files from old versions can share one CID.
-    still_used = UploadedFile.objects.filter(
+    used_by_files = UploadedFile.objects.filter(
         provider_node=provider_node,
     ).values("cid")
 
+    used_by_chunks = ChunkReplica.objects.filter(
+        provider_node=provider_node,
+    ).values("chunk__cid")
+
     return list(
-        pending.exclude(cid__in=still_used)
+        pending.exclude(cid__in=used_by_files)
+        .exclude(cid__in=used_by_chunks)
         .order_by("created_at")
         .values_list("cid", flat=True)[:limit]
     )
 
+
+# ============================================================
+# FILES FROM OLDER VERSIONS
+# ============================================================
+
+def convert_to_chunks(record):
+    """Give a file stored as one object chunks and extra copies."""
+
+    source = BytesIO(read_unchunked_file(record))
+    size = len(source.getbuffer())
+
+    file_key = generate_file_key()
+    encrypted_key, key_nonce = protect_file_key(file_key)
+
+    # Remains of an earlier, interrupted conversion.
+    remove_chunks(record)
+
+    # Downloads keep using the old object until `cid` is cleared below.
+    record.replication_factor = settings.REPLICATION_FACTOR
+
+    try:
+        store_chunks(record, source, size, file_key)
+
+        with transaction.atomic():
+            current = UploadedFile.objects.select_for_update().get(pk=record.pk)
+            old_node_id, old_cid = current.provider_node_id, current.cid
+
+            current.cid = ""
+            current.provider_node = None
+            current.file_nonce = None
+            current.is_encrypted = True
+            current.encrypted_key = encrypted_key
+            current.key_nonce = key_nonce
+            current.replication_factor = record.replication_factor
+            current.save()
+
+            release_space(old_node_id, current.file_size)
+            queue_deletion(old_node_id, old_cid)
+    except Exception:
+        with transaction.atomic():
+            remove_chunks(record)
+        raise
+
+
+# ============================================================
+# WHERE FILES ARE
+# ============================================================
+
+def files_with_locations(owner):
+    return (
+        UploadedFile.objects.filter(owner=owner, status=UploadedFile.READY)
+        .select_related("provider_node")
+        .prefetch_related("chunks__replicas__provider_node")
+        .order_by("-uploaded_at")
+    )
+
+
+def file_nodes(record):
+    """The nodes of each part of a file, as one list per part."""
+
+    if not record.is_chunked:
+        return [[record.provider_node] if record.provider_node else []]
+
+    return [
+        [replica.provider_node for replica in chunk.replicas.all()]
+        for chunk in record.chunks.all()
+    ]
+
+
+def copies_available(record):
+    """
+    Complete copies that can be downloaded now. The chunk with the fewest
+    reachable copies decides, because every chunk is needed.
+    """
+
+    return min(
+        (sum(node.available for node in nodes) for nodes in file_nodes(record)),
+        default=0,
+    )
+
+
+def node_names(record):
+    return sorted(
+        {node.display_name for nodes in file_nodes(record) for node in nodes}
+    )
+
+
+# ============================================================
+# HTTP RESPONSE
+# ============================================================
 
 def inline_content_type(content_type):
     """
@@ -185,7 +410,19 @@ def file_response(record, as_attachment):
     if not as_attachment:
         content_type = inline_content_type(content_type)
 
-    response = HttpResponse(read_file(record), content_type=content_type)
+    content = iterate_file(record)
+
+    # Fetched before responding, so that an unavailable file gives a proper
+    # error message instead of an empty download.
+    first_part = next(content)
+
+    response = StreamingHttpResponse(
+        chain([first_part], content),
+        content_type=content_type,
+    )
+
+    # Lets the browser notice when a download stops halfway.
+    response["Content-Length"] = record.file_size
 
     # Escapes quotes and encodes non-ASCII filenames.
     response["Content-Disposition"] = content_disposition_header(

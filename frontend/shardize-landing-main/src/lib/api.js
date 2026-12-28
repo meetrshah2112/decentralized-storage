@@ -126,6 +126,7 @@ export const filesApi = {
     });
   },
 
+  /** Includes the chunks and the nodes that hold them. */
   detail: (fileId) => request(`/files/${fileId}/`),
 
   delete: (fileId) =>

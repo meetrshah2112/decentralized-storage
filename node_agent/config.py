@@ -4,8 +4,10 @@ import os
 import socket
 import uuid
 
+AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
+
 load_dotenv(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    os.path.join(AGENT_DIR, ".env")
 )
 
 
@@ -30,10 +32,24 @@ AGENT_PORT = int(
 )
 
 
-IDENTITY_FILE = os.path.join(
-    os.path.dirname(__file__),
-    "node_identity.json",
-)
+def env_path(name, default=""):
+    """A file path; relative ones start at the node_agent folder."""
+
+    value = os.getenv(name, "").strip() or default
+
+    return os.path.join(AGENT_DIR, value) if value else ""
+
+
+# The certificate for this computer. With it, the agent uses HTTPS.
+AGENT_CERT_FILE = env_path("AGENT_CERT_FILE")
+AGENT_KEY_FILE = env_path("AGENT_KEY_FILE")
+
+# CA that signed the backend's certificate. Empty means the public CAs.
+BACKEND_CA_FILE = env_path("BACKEND_CA_FILE")
+
+IPFS_API_URL = os.getenv("IPFS_API_URL", "http://127.0.0.1:5001").rstrip("/")
+
+IDENTITY_FILE = env_path("NODE_IDENTITY_FILE", "node_identity.json")
 
 
 def get_or_create_node_uuid():
@@ -122,4 +138,6 @@ def get_agent_public_url():
 
     local_ip = get_local_ip()
 
-    return f"http://{local_ip}:{AGENT_PORT}"
+    scheme = "https" if AGENT_CERT_FILE else "http"
+
+    return f"{scheme}://{local_ip}:{AGENT_PORT}"

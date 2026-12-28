@@ -24,8 +24,8 @@ export const landingContent = {
         )
       },
       { 
-        title: 'Sharding & erasure coding', 
-        desc: 'Large files split into redundant chunks — only a fraction are needed to fully reconstruct the original.',
+        title: 'Chunking & replication', 
+        desc: 'Files are split into chunks, and every chunk is kept on more than one node, so a node going offline does not take your file with it.',
         visual: (
           <svg className="feature-illustration-svg" viewBox="0 0 100 100" fill="none" width="60" height="60" aria-hidden="true">
             <rect x="40" y="40" width="20" height="20" rx="3" stroke="var(--accent)" strokeWidth="2.5" className="shard-center" />
@@ -60,9 +60,9 @@ export const landingContent = {
     steps: [
       { n: '01', title: 'Upload your file', desc: 'You select a file from the client app and send it to the Shardize server.' },
       { n: '02', title: 'Encrypt', desc: 'The server encrypts the file with its own AES-256 key before any provider receives it.' },
-      { n: '03', title: 'Distribute to nodes', desc: 'Encrypted chunks are pushed across independent storage nodes on the IPFS network — no single node holds the whole file.' },
+      { n: '03', title: 'Distribute to nodes', desc: 'Encrypted chunks are spread across independent IPFS storage nodes, with a copy of each on more than one.' },
       { n: '04', title: 'Verify & monitor', desc: 'Nodes are pinged for uptime and issued periodic Proof-of-Storage hash challenges, confirming your data is still intact.' },
-      { n: '05', title: 'Retrieve anytime', desc: 'Request your file back — chunks are pulled from the network, reconstructed, and decrypted locally for you.' },
+      { n: '05', title: 'Retrieve anytime', desc: 'Request your file back — chunks are pulled from the nodes that are online, decrypted by the server, and joined for you.' },
     ],
     architecture: {
       title: 'A hybrid model — decentralized storage, lightweight coordination',

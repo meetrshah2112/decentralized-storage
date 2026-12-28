@@ -16,6 +16,13 @@ export default function NodeSetupPanel({ connected }) {
     'HEARTBEAT_INTERVAL=30',
     'AGENT_HOST=0.0.0.0',
     'AGENT_PORT=9001',
+    ...(BACKEND_URL.startsWith('https:')
+      ? [
+          'AGENT_CERT_FILE=certs/provider.crt',
+          'AGENT_KEY_FILE=certs/provider.key',
+          'BACKEND_CA_FILE=certs/ca.crt',
+        ]
+      : []),
   ].join('\n');
 
   const fetchToken = async (fetcher, successMessage) => {

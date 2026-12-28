@@ -11,12 +11,14 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 import os
-import socket
 from pathlib import Path
 
+import dj_database_url
 from django.contrib.messages import constants as message_constants
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
+
+from config.network import get_local_addresses
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -37,33 +39,30 @@ def env_required(name):
     return value
 
 
+def env_bool(name, default=False):
+    value = os.getenv(name, "").strip().lower()
+
+    return value in ("1", "true", "yes") if value else default
+
+
+def env_int(name, default):
+    return int(os.getenv(name, "").strip() or default)
+
+
+def env_path(name):
+    """A file path; relative ones start at the backend folder."""
+
+    value = os.getenv(name, "").strip()
+
+    return str(BASE_DIR / value) if value else ""
+
+
 def env_list(name):
     return [
         item.strip()
         for item in os.getenv(name, "").split(",")
         if item.strip()
     ]
-
-
-def get_local_addresses():
-    """This computer's own IPv4 addresses, for LAN development."""
-
-    addresses = set()
-
-    try:
-        addresses.update(socket.gethostbyname_ex(socket.gethostname())[2])
-    except OSError:
-        pass
-
-    # Finds the address of the default network route. No data is sent.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        try:
-            sock.connect(("8.8.8.8", 80))
-            addresses.add(sock.getsockname()[0])
-        except OSError:
-            pass
-
-    return sorted(addresses)
 
 
 SECRET_KEY = env_required("DJANGO_SECRET_KEY")
@@ -75,12 +74,55 @@ ENCRYPTION_MASTER_KEY = env_required("ENCRYPTION_MASTER_KEY")
 # Old secrets, tried only when decrypting.
 ENCRYPTION_LEGACY_SECRETS = env_list("ENCRYPTION_LEGACY_SECRETS")
 
-DEBUG = os.getenv("DJANGO_DEBUG", "False").strip().lower() in ("1", "true", "yes")
+DEBUG = env_bool("DJANGO_DEBUG")
 
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS")
 
 if DEBUG:
     ALLOWED_HOSTS += ["127.0.0.1", "localhost", "[::1]", *get_local_addresses()]
+
+
+# HTTPS
+# Certificate used by `python manage.py serve`; see make_certs.py.
+HTTPS_CERT_FILE = env_path("HTTPS_CERT_FILE")
+HTTPS_KEY_FILE = env_path("HTTPS_KEY_FILE")
+
+# CA that signed the Node Agents' certificates. Empty means the public CAs.
+AGENT_CA_FILE = env_path("AGENT_CA_FILE")
+
+# Redirects browsers to HTTPS, and refuses heartbeats and agents without it.
+REQUIRE_HTTPS = env_bool("REQUIRE_HTTPS")
+
+SECURE_SSL_REDIRECT = REQUIRE_HTTPS
+SESSION_COOKIE_SECURE = REQUIRE_HTTPS
+CSRF_COOKIE_SECURE = REQUIRE_HTTPS
+SECURE_HSTS_SECONDS = env_int("SECURE_HSTS_SECONDS", 0)
+
+# Only for a reverse proxy that always sets this header itself. Otherwise
+# clients could pretend that their connection is encrypted.
+if env_bool("BEHIND_HTTPS_PROXY"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+
+# Distributed storage
+
+# Files are encrypted and stored in pieces of this size.
+CHUNK_SIZE = 4 * 1024 * 1024
+
+# Providers that keep a copy of each chunk.
+REPLICATION_FACTOR = max(1, env_int("REPLICATION_FACTOR", 2))
+
+# A node without a heartbeat for this long gets no new uploads.
+NODE_ONLINE_SECONDS = env_int("NODE_ONLINE_SECONDS", 60)
+
+# A node missing for this long is treated as lost and its copies are
+# recreated elsewhere. Long enough to survive a reboot. Never shorter than the
+# online time: a node would count as lost and as working at once, and its
+# copies would be recreated and removed over and over.
+REPLICA_GRACE_SECONDS = max(
+    NODE_ONLINE_SECONDS,
+    env_int("REPLICA_GRACE_SECONDS", 600),
+)
 
 
 # Application definition
@@ -104,6 +146,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -135,12 +178,30 @@ WSGI_APPLICATION = "config.wsgi.application"
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+if DATABASE_URL:
+    # postgres://USER:PASSWORD@HOST:PORT/NAME
+    DATABASES = {
+        "default": dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=60,
+            conn_health_checks=True,
+        )
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {
+                # Transactions wait for each other instead of failing with
+                # "database is locked" halfway through.
+                "transaction_mode": "IMMEDIATE",
+                "timeout": 20,
+            },
+        }
+    }
 
 
 # Password validation
@@ -178,6 +239,10 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = "static/"
+
+# Filled by `python manage.py collectstatic`, needed when DEBUG is off.
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STATIC_ROOT.mkdir(exist_ok=True)
 
 STATICFILES_DIRS = [
     BASE_DIR / "static",

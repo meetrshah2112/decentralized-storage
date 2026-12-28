@@ -3,9 +3,19 @@ import re
 from functools import wraps
 
 from flask import Flask, jsonify, request, Response
-from config import AGENT_HOST, AGENT_PORT, NODE_TOKEN
+from cheroot.ssl.builtin import BuiltinSSLAdapter
+from cheroot.wsgi import Server
+
+from config import (
+    AGENT_CERT_FILE,
+    AGENT_HOST,
+    AGENT_KEY_FILE,
+    AGENT_PORT,
+    NODE_TOKEN,
+)
 
 from ipfs_client import (
+    NotStored,
     ipfs_available,
     get_peer_id,
     get_version,
@@ -14,6 +24,9 @@ from ipfs_client import (
 )
 
 app = Flask(__name__)
+
+# The backend sends chunks of 4 MB.
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
 
 def require_node_token(view):
@@ -132,6 +145,17 @@ def download():
             mimetype="application/octet-stream",
         )
 
+    except NotStored as error:
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "message": str(error),
+                }
+            ),
+            404,
+        )
+
     except Exception as error:
         return (
             jsonify(
@@ -145,9 +169,9 @@ def download():
 
 
 def run_upload_server():
-    app.run(
-        host=AGENT_HOST,
-        port=AGENT_PORT,
-        debug=False,
-        use_reloader=False,
-    )
+    server = Server((AGENT_HOST, AGENT_PORT), app)
+
+    if AGENT_CERT_FILE:
+        server.ssl_adapter = BuiltinSSLAdapter(AGENT_CERT_FILE, AGENT_KEY_FILE)
+
+    server.start()

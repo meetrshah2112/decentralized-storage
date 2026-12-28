@@ -30,3 +30,7 @@ backend/ipfs_test.txt
 # OS
 .DS_Store
 Thumbs.db
+
+# HTTPS certificates and private keys
+certs/
+*.key

@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView
@@ -21,6 +22,7 @@ from .models import StorageNode, UploadedFile
 from .services import (
     NoProviderAvailable,
     file_response,
+    files_with_locations,
     remove_file,
     store_file,
     sync_deletions,
@@ -45,14 +47,8 @@ def serve_file(request, file_id, as_attachment):
         UploadedFile,
         id=file_id,
         owner=request.user,
+        status=UploadedFile.READY,
     )
-
-    if not uploaded_file.provider_node:
-        messages.error(
-            request,
-            "Provider node information is missing for this file.",
-        )
-        return redirect("consumer_dashboard")
 
     try:
         return file_response(uploaded_file, as_attachment)
@@ -82,6 +78,7 @@ def delete_file(request, file_id):
         UploadedFile,
         id=file_id,
         owner=request.user,
+        status=UploadedFile.READY,
     )
 
     remove_file(uploaded_file)
@@ -159,6 +156,15 @@ def home(request):
 @require_POST
 def heartbeat(request):
 
+    if settings.REQUIRE_HTTPS and not request.is_secure():
+        return JsonResponse(
+            {
+                "success": False,
+                "message": "HTTPS is required.",
+            },
+            status=403,
+        )
+
     node_uuid = request.POST.get("node_uuid")
     node_token = request.POST.get("node_token")
 
@@ -233,7 +239,8 @@ def heartbeat(request):
             raise ValueError
 
         if agent_api_url:
-            URLValidator(schemes=["http", "https"])(agent_api_url)
+            schemes = ["https"] if settings.REQUIRE_HTTPS else ["http", "https"]
+            URLValidator(schemes=schemes)(agent_api_url)
 
     except (ValueError, ValidationError):
 
@@ -266,6 +273,9 @@ def heartbeat(request):
         request.POST.get("ipfs_status") == "True"
     )
 
+    if node.ipfs_status:
+        node.last_healthy_at = node.last_heartbeat
+
     node.ipfs_peer_id = request.POST.get(
         "ipfs_peer_id",
         "",
@@ -287,6 +297,7 @@ def heartbeat(request):
             "total_storage",
             "agent_api_url",
             "last_heartbeat",
+            "last_healthy_at",
             "is_online",
             "operating_system",
             "agent_version",
@@ -336,9 +347,7 @@ def consumer_dashboard(request):
     else:
         form = FileUploadForm()
 
-    uploaded_files = UploadedFile.objects.filter(owner=request.user).order_by(
-        "-uploaded_at"
-    )
+    uploaded_files = files_with_locations(request.user)
 
     return render(
         request,

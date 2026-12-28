@@ -7,7 +7,6 @@ from django.conf import settings
 
 
 NONCE_SIZE = 12
-KEY_SIZE = 32
 
 
 class DecryptionError(Exception):
@@ -26,35 +25,52 @@ def get_master_key():
     return derive_key(settings.ENCRYPTION_MASTER_KEY)
 
 
-def encrypt_file(file_data):
+def generate_file_key():
+    """A new random 256-bit key, used for one file only."""
+
+    return AESGCM.generate_key(bit_length=256)
+
+
+def chunk_position(index, total):
     """
-    Encrypt a file using AES-256-GCM.
+    Authenticated together with each chunk, so that a provider cannot swap,
+    repeat or leave out chunks unnoticed.
+    """
+
+    return f"shardize-chunk:{index}:{total}".encode()
+
+
+def encrypt_chunk(file_key, data, index, total):
+    """
+    Encrypt one chunk using AES-256-GCM.
 
     Returns:
         encrypted_data
-        file_key
-        file_nonce
+        nonce
     """
 
-    # Generate a unique 256-bit key for this file
-    file_key = AESGCM.generate_key(bit_length=256)
+    nonce = os.urandom(NONCE_SIZE)
 
-    # Generate a unique 96-bit nonce
-    file_nonce = os.urandom(NONCE_SIZE)
-
-    aes = AESGCM(file_key)
-
-    encrypted_data = aes.encrypt(
-        file_nonce,
-        file_data,
-        None,
+    encrypted_data = AESGCM(file_key).encrypt(
+        nonce,
+        data,
+        chunk_position(index, total),
     )
 
-    return (
-        encrypted_data,
-        file_key,
-        file_nonce,
-    )
+    return encrypted_data, nonce
+
+
+def decrypt_chunk(file_key, encrypted_data, nonce, index, total):
+    try:
+        return AESGCM(file_key).decrypt(
+            bytes(nonce),
+            encrypted_data,
+            chunk_position(index, total),
+        )
+    except InvalidTag as error:
+        raise DecryptionError(
+            f"Chunk {index + 1} is damaged or has been modified."
+        ) from error
 
 
 def protect_file_key(file_key):
@@ -118,7 +134,7 @@ def decrypt_file(
     file_nonce,
 ):
     """
-    Decrypt an encrypted file using AES-256-GCM.
+    Decrypt a file stored as one object by versions without chunking.
     """
 
     file_key = recover_file_key(

@@ -12,7 +12,7 @@ Instead of keeping uploaded files only on a centralized application server, the 
 - **Kubo/IPFS** stores the actual file content and identifies it using CIDs.
 - **AES-256-GCM** encrypts files before they are sent to provider storage.
 
-The current implementation is primarily designed and tested for **PC-to-PC communication over a local network (LAN)**. Multi-node chunking and replication are planned next.
+The current implementation is primarily designed and tested for **PC-to-PC communication over a local network (LAN)**. Files are split into encrypted chunks, and each chunk is kept on several providers.
 
 ---
 
@@ -39,6 +39,8 @@ The current implementation is primarily designed and tested for **PC-to-PC commu
 - [Environment Configuration](#environment-configuration)
 - [Running the Project](#running-the-project)
 - [PC-to-PC LAN Setup](#pc-to-pc-lan-setup)
+- [HTTPS](#https)
+- [PostgreSQL](#postgresql)
 - [Application URLs](#application-urls)
 - [REST API](#rest-api)
 - [Node Agent API](#node-agent-api)
@@ -230,7 +232,7 @@ The frontend is currently branded **Shardize**.
 | Backend | Django 5.2 |
 | API | Django REST Framework |
 | Authentication | Django Token Authentication |
-| Database | SQLite (development) |
+| Database | PostgreSQL, or SQLite for development |
 | Storage Protocol | IPFS |
 | IPFS Implementation | Kubo |
 | Provider Bridge | Python Node Agent |
@@ -358,76 +360,58 @@ Node becomes available
 
 # File Upload Flow
 
-The current encrypted upload flow is:
-
 ```text
 User selects file
        |
        v
-React / Django
+Django reads it in 4 MB chunks
        |
        v
-Django receives original file
+Each chunk: AES-256-GCM encryption
        |
-       v
-AES-256-GCM encryption
-       |
-       v
-Encrypted file
-       |
-       v
-Provider Selection
-       |
-       v
-Selected Node Agent
-       |
-       v
-Provider's Kubo/IPFS
-       |
-       v
-CID
-       |
-       v
-Django stores metadata
+       +-----------------+
+       v                 v
+  Provider A        Provider B      (REPLICATION_FACTOR copies)
+  Node Agent        Node Agent
+       |                 |
+       v                 v
+  Kubo/IPFS         Kubo/IPFS
+       |                 |
+       +--- same CID ----+
+                |
+                v
+Django stores chunk, CID and locations
 ```
 
-The important security property is:
+One copy of every chunk is enough for an upload to succeed. If fewer providers are online than `REPLICATION_FACTOR`, the maintenance worker adds the missing copies later.
 
-> **The provider's IPFS stores encrypted file content rather than the original plaintext content.**
+> **Providers only ever receive encrypted chunks, never plaintext.**
 
 ---
 
 # File Download Flow
 
-```text
-User requests file
-       |
-       v
-Django
-       |
-       v
-Selected provider Node Agent
-       |
-       v
-Provider's IPFS
-       |
-       v
-Encrypted file content
-       |
-       v
-Django
-       |
-       v
-AES-256-GCM decryption
-       |
-       v
-Original file
-       |
-       v
-User
+For each chunk, Django asks a provider that has a copy, checks and decrypts the chunk, and streams it to the user. If a provider is offline, or its copy is missing or damaged, the next copy is used, even in the middle of a download.
+
+Every chunk is authenticated with its position and the number of chunks, so a provider cannot alter, swap or leave out chunks unnoticed.
+
+---
+
+# Replication and Repair
+
+Keep the maintenance worker running next to the server:
+
+```powershell
+python manage.py maintain
 ```
 
-Both the web interface and REST API now support decrypted retrieval.
+Every 30 seconds it:
+
+- recreates copies whose provider has been gone for more than 10 minutes (`REPLICA_GRACE_SECONDS`)
+- removes surplus copies when that provider returns
+- cleans up uploads interrupted by a crash
+
+To protect against losing one computer, the providers must be different computers, and at least two must be online while uploading.
 
 ---
 
@@ -554,10 +538,10 @@ Original content
 
 # Provider Selection
 
-When a consumer uploads a file, Django calls:
+For every chunk of an upload, Django calls:
 
 ```python
-select_best_provider_node(file_size)
+rank_nodes(chunk_size)
 ```
 
 The provider selection system checks:
@@ -597,7 +581,7 @@ Provider Score
      +--> Current load
 ```
 
-The highest-scoring eligible provider is selected.
+Providers holding fewer chunks of the same file come first, so that files are spread out. The score decides between equals.
 
 This is an initial scheduling strategy and can be improved as the distributed system grows.
 
@@ -826,6 +810,12 @@ If you are upgrading an installation that already has files, also run this so th
 
 ```powershell
 python manage.py rewrap_file_keys
+```
+
+Files uploaded before chunking was added stay readable. To give them chunks and copies too, run this while their provider is online:
+
+```powershell
+python manage.py convert_old_files
 ```
 
 Create an administrator:
@@ -1103,6 +1093,14 @@ cd backend
 python manage.py runserver 0.0.0.0:8000
 ```
 
+In a second PowerShell, start the worker that keeps enough copies alive:
+
+```powershell
+cd backend
+.\venv\Scripts\Activate.ps1
+python manage.py maintain
+```
+
 Example IP:
 
 ```text
@@ -1140,6 +1138,83 @@ The Node Agent may therefore advertise:
 ```text
 http://192.168.0.103:9001
 ```
+
+---
+
+# HTTPS
+
+`make_certs.py` creates a private certificate authority (CA) for your network, because public ones do not issue certificates for LAN addresses.
+
+1. On the backend computer:
+
+   ```powershell
+   cd backend
+   python make_certs.py
+   python make_certs.py --name laptop2 --ip 192.168.0.103   # one per provider
+   ```
+
+2. In `backend/.env`:
+
+   ```env
+   HTTPS_CERT_FILE=../certs/server.crt
+   HTTPS_KEY_FILE=../certs/server.key
+   AGENT_CA_FILE=../certs/ca.crt
+   REQUIRE_HTTPS=True
+   ```
+
+3. Copy `certs/ca.crt`, `laptop2.crt` and `laptop2.key` to `node_agent/certs/` on the provider. In its `node_agent/.env`:
+
+   ```env
+   BACKEND_URL=https://192.168.0.102:8000
+   AGENT_CERT_FILE=certs/laptop2.crt
+   AGENT_KEY_FILE=certs/laptop2.key
+   BACKEND_CA_FILE=certs/ca.crt
+   ```
+
+4. In the frontend's `.env`:
+
+   ```env
+   VITE_API_URL=https://192.168.0.102:8000/api
+   DEV_HTTPS_CERT=../../certs/server.crt
+   DEV_HTTPS_KEY=../../certs/server.key
+   ```
+
+5. On each computer with a browser, trust the CA: `certutil -user -addstore Root ca.crt`
+
+6. Start the backend with `python manage.py serve` (`runserver` has no HTTPS).
+
+Never copy `ca.key` to another computer. Certificates are valid for 13 months and tied to IP addresses; run `make_certs.py` again when an address changes.
+
+With `DJANGO_DEBUG=False`, also run `python manage.py collectstatic` and set `DJANGO_ALLOWED_HOSTS` and `DJANGO_CORS_ALLOWED_ORIGINS`.
+
+---
+
+# PostgreSQL
+
+SQLite is used unless `DATABASE_URL` is set in `backend/.env`. Use PostgreSQL when the server and the maintenance worker handle real traffic.
+
+```powershell
+psql -U postgres -c "CREATE USER shardize WITH PASSWORD 'choose-one';"
+psql -U postgres -c "CREATE DATABASE shardize OWNER shardize;"
+```
+
+Running the tests also needs `ALTER USER shardize CREATEDB;`.
+
+To move existing data, stop the server and export it **before** setting `DATABASE_URL`:
+
+```powershell
+$env:PYTHONUTF8 = "1"
+python manage.py dumpdata --natural-foreign --natural-primary -e contenttypes -e auth.permission -o data.json
+```
+
+Then set `DATABASE_URL=postgres://shardize:choose-one@127.0.0.1:5432/shardize` and import it:
+
+```powershell
+python manage.py migrate
+python manage.py loaddata data.json
+```
+
+Special characters in the password must be URL-encoded. Delete `data.json` afterwards: it contains password hashes and node tokens.
 
 ---
 
@@ -1640,16 +1715,25 @@ Important fields:
 
 ```text
 owner
-provider_node
 original_filename
-cid
 file_size
 content_type
+status
+replication_factor
 encrypted_key
 key_nonce
-file_nonce
-is_encrypted
 uploaded_at
+```
+
+`provider_node`, `cid` and `file_nonce` are only used by files from versions without chunking.
+
+---
+
+## FileChunk and ChunkReplica
+
+```text
+FileChunk:     file, index, cid, size, nonce
+ChunkReplica:  chunk, provider_node
 ```
 
 The database stores the CID and encryption metadata rather than the original file contents.
@@ -1907,6 +1991,10 @@ This workflow allows development to continue on a dedicated branch without requi
 | Consumer frontend dashboard | ✅ |
 | Provider frontend dashboard | ✅ |
 | PC-to-PC LAN testing | ✅ |
+| Chunking and replication | ✅ |
+| Download failover and automatic repair | ✅ |
+| HTTPS | ✅ |
+| PostgreSQL | ✅ |
 
 ---
 
@@ -1914,80 +2002,33 @@ This workflow allows development to continue on a dedicated branch without requi
 
 The current system is a working development/MVP implementation rather than a production cloud-storage service.
 
-## 1. Chunking
+## 1. Silent Loss
 
-Large files are currently processed as a complete encrypted object.
-
-Planned:
-
-```text
-File
- ↓
-Encrypt
- ↓
-4 MB chunks
- ↓
-Chunk CIDs
-```
+A damaged or missing copy is noticed, and replaced, when it is next read. Copies that are never downloaded are not checked regularly.
 
 ---
 
-## 2. Replication
+## 2. Same-Computer Copies
 
-Multi-node replication is not yet implemented.
-
-Planned initial replication factor:
-
-```text
-R = 2
-```
-
-Example:
-
-```text
-Chunk 1 → Node A + Node B
-Chunk 2 → Node B + Node C
-Chunk 3 → Node A + Node C
-```
+Two nodes on one computer count as two copies, although they fail together.
 
 ---
 
-## 3. Fault Tolerance
+## 3. The Backend Is Central
 
-Automatic recovery when a provider goes offline is planned.
-
-Future behavior:
-
-```text
-Node failure
-    ↓
-Detect offline node
-    ↓
-Locate missing chunks
-    ↓
-Select replacement provider
-    ↓
-Re-replicate
-```
+Providers can fail, but the backend and its database hold the file keys and locations. Back up the database and `backend/.env`.
 
 ---
 
 ## 4. Node Agent Security
 
-The upload/download endpoints require the node token, but traffic is plain HTTP, so someone able to intercept the LAN could read the token.
-
-Before public deployment they should have:
-
-- HTTPS
-- Rate limiting
+The upload/download endpoints require the node token. Without [HTTPS](#https), someone able to intercept the LAN could read it, so set `REQUIRE_HTTPS=True` outside of development. There is no rate limiting yet.
 
 ---
 
-## 5. Production Database
+## 5. Database Backups
 
-SQLite is currently used for development.
-
-A production deployment should use a database such as PostgreSQL.
+[PostgreSQL](#postgresql) is supported, but backups are not automated.
 
 ---
 
@@ -2006,16 +2047,6 @@ A production architecture should use a secure outbound connection, VPN, tunnel, 
 ## 7. Copies Outside the Provider
 
 Deleting a file removes it from its provider's IPFS node. Copies that other public IPFS peers may have cached cannot be recalled; they remain encrypted.
-
----
-
-## 8. Whole-File Memory Usage
-
-The current encryption implementation reads the entire file into memory.
-
-This is acceptable for initial development and testing, but large files should use streaming/chunk-based processing.
-
-Chunking is planned specifically to address this limitation.
 
 ---
 
@@ -2060,24 +2091,24 @@ Chunking is planned specifically to address this limitation.
 
 ## Phase 5 — Distributed Storage
 
-- [ ] File chunking
-- [ ] Chunk metadata
-- [ ] Chunk-level CIDs
-- [ ] Replication factor
-- [ ] Multi-provider storage
-- [ ] Fault detection
-- [ ] Re-replication
+- [x] File chunking
+- [x] Chunk metadata
+- [x] Chunk-level CIDs
+- [x] Replication factor
+- [x] Multi-provider storage
+- [x] Fault detection
+- [x] Re-replication
 
 ## Phase 6 — Production Hardening
 
-- [ ] PostgreSQL
-- [ ] HTTPS
+- [x] PostgreSQL
+- [x] HTTPS
 - [ ] Secure provider networking
-- [ ] Background workers
+- [x] Background workers
 - [ ] Rate limiting
 - [ ] Monitoring
 - [ ] Logging
-- [ ] Automated recovery
+- [x] Automated recovery
 
 ## Phase 7 — Client Expansion
 
@@ -2439,7 +2470,7 @@ The current system already demonstrates:
 - REST API integration
 - React frontend integration
 
-The next major milestone is **chunking followed by replication**, which will move the project from a provider-based IPFS storage prototype toward a more complete distributed storage system.
+The next major milestone is regular checks of stored copies and provider connections that work outside the LAN.
 
 ---
 
@@ -2459,4 +2490,4 @@ The next major milestone is **chunking followed by replication**, which will mov
 
 **Provider bridge:** Python Node Agent
 
-**Next major milestone:** File chunking → replication → fault tolerance
+**Next major milestone:** Regular copy checks → providers outside the LAN
