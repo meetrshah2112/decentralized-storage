@@ -1,9 +1,12 @@
+import sys
 import threading
 import time
 
 from heartbeat import send_heartbeat
 
 from config import (
+    BACKEND_URL,
+    NODE_TOKEN,
     HEARTBEAT_INTERVAL,
     get_agent_public_url,
 )
@@ -21,7 +24,12 @@ def heartbeat_loop():
 
     while True:
 
-        send_heartbeat()
+        # One bad heartbeat must not take the node offline for good.
+        try:
+            send_heartbeat()
+
+        except Exception as error:
+            print(f"Heartbeat error: {error}")
 
         print("-" * 50)
 
@@ -31,6 +39,12 @@ def heartbeat_loop():
 
 
 def main():
+
+    if not BACKEND_URL or not NODE_TOKEN:
+        sys.exit(
+            "BACKEND_URL and NODE_TOKEN must be set in node_agent/.env. "
+            "Copy them from your Provider dashboard."
+        )
 
     print("=" * 50)
     print("Decentralized Storage Node Agent")

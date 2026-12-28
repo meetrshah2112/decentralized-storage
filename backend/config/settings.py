@@ -10,22 +10,77 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
+import socket
 from pathlib import Path
+
+from django.contrib.messages import constants as message_constants
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
+load_dotenv(BASE_DIR / ".env")
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure--)j@==hc=xrkjy02i!miy4u4d+le1qq5d8$tv_4*#4#&#m@(8c"
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+def env_required(name):
+    value = os.getenv(name, "")
 
-ALLOWED_HOSTS = []
+    if not value:
+        raise ImproperlyConfigured(
+            f"{name} is not set. Run `python setup_env.py` in the backend "
+            "folder to create a .env file."
+        )
+
+    return value
+
+
+def env_list(name):
+    return [
+        item.strip()
+        for item in os.getenv(name, "").split(",")
+        if item.strip()
+    ]
+
+
+def get_local_addresses():
+    """This computer's own IPv4 addresses, for LAN development."""
+
+    addresses = set()
+
+    try:
+        addresses.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+
+    # Finds the address of the default network route. No data is sent.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("8.8.8.8", 80))
+            addresses.add(sock.getsockname()[0])
+        except OSError:
+            pass
+
+    return sorted(addresses)
+
+
+SECRET_KEY = env_required("DJANGO_SECRET_KEY")
+
+# Protects the per-file encryption keys. Changing it makes stored files
+# unreadable unless the old value is listed in ENCRYPTION_LEGACY_SECRETS.
+ENCRYPTION_MASTER_KEY = env_required("ENCRYPTION_MASTER_KEY")
+
+# Old secrets, tried only when decrypting.
+ENCRYPTION_LEGACY_SECRETS = env_list("ENCRYPTION_LEGACY_SECRETS")
+
+DEBUG = os.getenv("DJANGO_DEBUG", "False").strip().lower() in ("1", "true", "yes")
+
+ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS")
+
+if DEBUG:
+    ALLOWED_HOSTS += ["127.0.0.1", "localhost", "[::1]", *get_local_addresses()]
 
 
 # Application definition
@@ -145,22 +200,18 @@ LOGOUT_REDIRECT_URL = "/accounts/login/"
 
 LOGIN_URL = "/accounts/login/"
 
-ALLOWED_HOSTS = [
-    "127.0.0.1",
-    "localhost",
-    "192.168.29.248",
-    "10.144.30.227",
-]
+CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
 
-CSRF_TRUSTED_ORIGINS = [
-    "http://192.168.29.248:8000",
-    "http://192.168.29.121:8000",
-    "http://10.34.230.78:8000",
-    "http://192.168.0.105:8000",
-    "http://10.144.30.227:8000",
-]
+# The API authenticates with a header token, not cookies, so any origin is
+# acceptable in development. Production must list its frontend origins.
+CORS_ALLOW_ALL_ORIGINS = DEBUG
 
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOWED_ORIGINS = env_list("DJANGO_CORS_ALLOWED_ORIGINS")
+
+# Bootstrap calls its red alert "danger", not "error".
+MESSAGE_TAGS = {
+    message_constants.ERROR: "danger",
+}
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [

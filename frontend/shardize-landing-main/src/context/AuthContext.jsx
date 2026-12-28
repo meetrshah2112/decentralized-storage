@@ -1,32 +1,24 @@
-import { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { authApi, getToken, setToken } from '../lib/api';
-
-const AuthContext = createContext(null);
+import { AuthContext } from './useAuth';
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  const loadMe = useCallback(async () => {
-    if (!getToken()) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
-    try {
-      const data = await authApi.me();
-      setUser(data.user);
-    } catch {
-      setToken(null);
-      setUser(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [loading, setLoading] = useState(() => Boolean(getToken()));
 
   useEffect(() => {
-    loadMe();
-  }, [loadMe]);
+    if (!getToken()) return;
+
+    authApi
+      .me()
+      .then((data) => setUser(data.user))
+      .catch((err) => {
+        // Only a rejected token ends the session. If the backend is just
+        // unreachable, keep the token so a reload can restore it.
+        if (err.status === 401) setToken(null);
+      })
+      .finally(() => setLoading(false));
+  }, []);
 
   const login = async (username, password) => {
     const data = await authApi.login(username, password);
@@ -62,10 +54,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
-  return ctx;
 }

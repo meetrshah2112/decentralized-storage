@@ -1,3 +1,4 @@
+import os
 import platform
 import psutil
 
@@ -9,7 +10,11 @@ from ipfs_client import (
 
 
 def get_system_info():
-    disk = psutil.disk_usage("C:\\")
+    # Measure the drive that holds the IPFS data.
+    ipfs_path = os.path.expanduser(os.getenv("IPFS_PATH") or "~/.ipfs")
+    disk = psutil.disk_usage(
+        ipfs_path if os.path.exists(ipfs_path) else os.path.expanduser("~")
+    )
 
     is_ipfs_running = ipfs_available()
 

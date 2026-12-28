@@ -1,5 +1,3 @@
-import React from 'react';
-
 /**
  * Interactive Wasted/Idle Hardware Infographic representing node capacity provider inefficiencies.
  * @returns {React.JSX.Element}

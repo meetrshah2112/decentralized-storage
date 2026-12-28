@@ -97,6 +97,12 @@ urlpatterns = [
         name="api_provider_node_register",
     ),
 
+    path(
+        "provider/node/token/",
+        api_views.api_provider_node_token,
+        name="api_provider_node_token",
+    ),
+
 
     # ========================================================
     # NETWORK

@@ -1,5 +1,9 @@
+import hmac
+import re
+from functools import wraps
+
 from flask import Flask, jsonify, request, Response
-from config import AGENT_HOST, AGENT_PORT
+from config import AGENT_HOST, AGENT_PORT, NODE_TOKEN
 
 from ipfs_client import (
     ipfs_available,
@@ -10,6 +14,32 @@ from ipfs_client import (
 )
 
 app = Flask(__name__)
+
+
+def require_node_token(view):
+    """
+    Accept only the backend, which knows this node's token.
+    """
+
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        expected = f"Bearer {NODE_TOKEN}".encode()
+        received = request.headers.get("Authorization", "").encode()
+
+        if not NODE_TOKEN or not hmac.compare_digest(received, expected):
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "message": "Invalid or missing node token.",
+                    }
+                ),
+                401,
+            )
+
+        return view(*args, **kwargs)
+
+    return wrapper
 
 
 @app.route("/health/", methods=["GET"])
@@ -26,6 +56,7 @@ def health():
 
 
 @app.route("/upload/", methods=["POST"])
+@require_node_token
 def upload():
     if "file" not in request.files:
         return (
@@ -66,6 +97,7 @@ def upload():
 
 
 @app.route("/download/", methods=["GET"])
+@require_node_token
 def download():
     cid = request.args.get("cid")
 
@@ -75,6 +107,18 @@ def download():
                 {
                     "success": False,
                     "message": "CID is required.",
+                }
+            ),
+            400,
+        )
+
+    # Plain CIDs only, not IPNS names or paths.
+    if not re.fullmatch(r"[A-Za-z0-9]+", cid):
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "message": "Invalid CID.",
                 }
             ),
             400,

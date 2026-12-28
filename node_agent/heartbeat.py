@@ -7,7 +7,26 @@ from config import (
     get_agent_public_url,
 )
 
+from ipfs_client import delete_from_ipfs
 from utils import get_system_info
+
+
+# Deleted here but not yet confirmed to the backend.
+deleted_cids = set()
+
+
+def delete_requested(cids):
+
+    for cid in cids:
+
+        try:
+            delete_from_ipfs(cid)
+            deleted_cids.add(cid)
+            print(f"Deleted       : {cid}")
+
+        except Exception as error:
+            # The backend asks again with the next heartbeat.
+            print(f"Delete failed : {cid} ({error})")
 
 
 def send_heartbeat():
@@ -16,10 +35,13 @@ def send_heartbeat():
 
     agent_public_url = get_agent_public_url()
 
+    confirming = list(deleted_cids)
+
     payload = {
         "node_uuid": NODE_UUID,
         "node_token": NODE_TOKEN,
         "agent_api_url": agent_public_url,
+        "deleted_cids": confirming,
         **get_system_info(),
     }
 
@@ -42,16 +64,20 @@ def send_heartbeat():
         print(f"Status Code   : {response.status_code}")
 
         try:
-            print(
-                "Response      :",
-                response.json(),
-            )
+            result = response.json()
 
         except ValueError:
             print(
                 "Response      :",
                 response.text,
             )
+            return
+
+        print("Response      :", result.get("message"))
+
+        if response.ok:
+            deleted_cids.difference_update(confirming)
+            delete_requested(result.get("delete_cids", []))
 
     except requests.exceptions.RequestException as error:
 

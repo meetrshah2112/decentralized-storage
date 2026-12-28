@@ -1,5 +1,7 @@
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.urls import reverse
 
 from rest_framework import serializers
@@ -106,14 +108,20 @@ class RegisterSerializer(serializers.Serializer):
                 }
             )
 
-        if len(data["password"]) < 8:
+        try:
+            validate_password(
+                data["password"],
+                User(
+                    username=data["username"],
+                    email=data["email"],
+                ),
+            )
+
+        except DjangoValidationError as error:
 
             raise serializers.ValidationError(
                 {
-                    "password": (
-                        "Password must be at least "
-                        "8 characters long."
-                    )
+                    "password": error.messages
                 }
             )
 

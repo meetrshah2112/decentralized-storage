@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { providerApi, networkApi } from '../lib/api';
 import { formatBytes, formatDate } from '../lib/format';
 import AppTopbar from '../components/AppTopbar';
+import NodeSetupPanel from '../components/NodeSetupPanel';
 import '../styles/theme.css';
 import '../styles/app.css';
 
@@ -12,35 +13,48 @@ export default function ProviderDashboard() {
   const [node, setNode] = useState(null);
   const [networkStats, setNetworkStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState(null);
   const [becomingProvider, setBecomingProvider] = useState(false);
 
   const [form, setForm] = useState({ display_name: '', allocated_storage_gb: '' });
   const [registering, setRegistering] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [statsRes] = await Promise.allSettled([networkApi.stats()]);
-      if (statsRes.status === 'fulfilled') setNetworkStats(statsRes.value.stats);
-
-      if (user?.role === 'provider') {
-        try {
-          const nodeRes = await providerApi.getNode();
-          setNode(nodeRes.node);
-        } catch {
-          setNode(null);
-        }
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
+  const role = user?.role;
 
   useEffect(() => {
+    let active = true;
+
+    const load = async () => {
+      const [statsRes, nodeRes] = await Promise.allSettled([
+        networkApi.stats(),
+        role === 'provider' ? providerApi.getNode() : null,
+      ]);
+      if (!active) return;
+
+      if (statsRes.status === 'fulfilled') setNetworkStats(statsRes.value.stats);
+
+      if (nodeRes.status === 'fulfilled') {
+        setNode(nodeRes.value?.node ?? null);
+        setLoadError('');
+      } else if (nodeRes.reason.status === 404) {
+        setNode(null); // not registered yet
+        setLoadError('');
+      } else {
+        setLoadError(nodeRes.reason.message);
+      }
+      setLoading(false);
+    };
+
     load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.role]);
+    // Heartbeats arrive every 30 seconds; keep the status current.
+    const interval = setInterval(load, 15000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [role]);
 
   const handleBecomeProvider = async () => {
     setBecomingProvider(true);
@@ -76,8 +90,9 @@ export default function ProviderDashboard() {
     }
   };
 
-  const isProvider = user?.role === 'provider';
-  const usedPct = node ? Math.min(100, (Number(node.storage_used_gb || 0) / Number(node.total_storage_gb || 1)) * 100) : 0;
+  const isProvider = role === 'provider';
+  const ipfsConnected = Boolean(node?.online && node.ipfs_status);
+  const usedPct = node ? Math.min(100, (Number(node.storage_used || 0) / Number(node.allocated_storage || 1)) * 100) : 0;
   const progressClass = usedPct > 90 ? 'full' : usedPct > 70 ? 'warn' : '';
 
   return (
@@ -123,6 +138,8 @@ export default function ProviderDashboard() {
 
         {loading ? (
           <div className="panel"><div className="empty-state">Loading node status…</div></div>
+        ) : loadError && !node ? (
+          <div className="panel"><div className="empty-state">{loadError}</div></div>
         ) : !isProvider ? (
           <div className="panel" style={{ textAlign: 'center' }}>
             <h2 className="panel-title">You're currently a storage user</h2>
@@ -148,8 +165,8 @@ export default function ProviderDashboard() {
                 <div className="stat-card">
                   <div className="stat-card-label">IPFS status</div>
                   <div className="stat-card-value" style={{ fontSize: 18 }}>
-                    <span className={`badge-dot ${node.ipfs_status ? 'success' : 'danger'}`}>
-                      <span className="dot" />{node.ipfs_status ? 'Connected' : 'Disconnected'}
+                    <span className={`badge-dot ${ipfsConnected ? 'success' : 'danger'}`}>
+                      <span className="dot" />{ipfsConnected ? 'Connected' : 'Disconnected'}
                     </span>
                   </div>
                 </div>
@@ -173,16 +190,18 @@ export default function ProviderDashboard() {
                 </div>
                 <div className="progress-caption">
                   <span>{usedPct.toFixed(1)}% of allocated storage used</span>
-                  <span>{node.storage_used_gb ?? '0'} GB / {node.total_storage_gb ?? node.allocated_storage_gb} GB</span>
+                  <span>{formatBytes(node.storage_used)} / {node.allocated_storage_gb} GB</span>
                 </div>
               </div>
 
               {!node.agent_api_url && (
                 <div className="auth-error-banner" style={{ marginTop: 20 }}>
-                  This node hasn't connected a node agent yet. Run the Shardize node agent on this machine and point it at your account to start receiving files and heartbeats.
+                  This node hasn't connected a node agent yet. Follow the steps below to start receiving files.
                 </div>
               )}
             </div>
+
+            <NodeSetupPanel connected={node.online} />
 
             {/* Node info + IPFS info */}
             <div className="panels-2col">
@@ -222,8 +241,8 @@ export default function ProviderDashboard() {
                   <div className="kv-row">
                     <span className="kv-label">Status</span>
                     <span className="kv-value">
-                      <span className={`badge-dot ${node.ipfs_status ? 'success' : 'danger'}`}>
-                        <span className="dot" />{node.ipfs_status ? 'Connected' : 'Disconnected'}
+                      <span className={`badge-dot ${ipfsConnected ? 'success' : 'danger'}`}>
+                        <span className="dot" />{ipfsConnected ? 'Connected' : 'Disconnected'}
                       </span>
                     </span>
                   </div>

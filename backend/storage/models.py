@@ -274,6 +274,37 @@ class UploadedFile(models.Model):
     @property
     def gateway_url(self):
         return None
-    
-    
-    
+
+
+class PendingDeletion(models.Model):
+    """
+    Content a provider still has to remove from its IPFS node.
+
+    Sent to the Node Agent in heartbeat responses and dropped once the agent
+    confirms, so deletion also works while the provider is offline.
+    """
+
+    provider_node = models.ForeignKey(
+        StorageNode,
+        on_delete=models.CASCADE,
+        related_name="pending_deletions",
+    )
+
+    cid = models.CharField(
+        max_length=255,
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider_node", "cid"],
+                name="unique_pending_deletion",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.cid} on {self.provider_node.display_name}"

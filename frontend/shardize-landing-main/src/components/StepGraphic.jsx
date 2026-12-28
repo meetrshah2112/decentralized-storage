@@ -1,5 +1,3 @@
-import React from 'react';
-
 // Common SVG Filters and Gradients definitions helper to avoid repetition
 const renderDefs = (colorAccent = 'var(--accent)', colorSecondary = 'var(--accent-2)') => (
   <defs>

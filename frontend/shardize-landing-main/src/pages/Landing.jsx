@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Badge, Title, Text, Button } from '@mantine/core';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import NetworkDiagramPreview from '../components/NetworkDiagramPreview';
 import NodeDashboardPreview from '../components/NodeDashboardPreview';
 import CentralizedServerInfographic from '../components/CentralizedServerInfographic';

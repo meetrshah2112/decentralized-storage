@@ -1,5 +1,3 @@
-import React from 'react';
-
 /**
  * Static content structure defining all copywriting, features lists, step titles,
  * and vector graphic outlines for both Consumer (Storage User) and Provider (Node Operator) roles.
@@ -10,12 +8,12 @@ export const landingContent = {
     headline: (
       <>Your files, <span className="accent-text">everywhere</span>.<br />Owned by no one.</>
     ),
-    sub: 'Upload your files to a peer-to-peer network built on IPFS — encrypted on your device, split into pieces, and scattered across independent nodes. No single company, server, or person can read your data.',
+    sub: 'Upload your files to a peer-to-peer network built on IPFS — encrypted with AES-256 and stored on independent provider nodes that can never read your data.',
     cta: 'Store your files',
     features: [
       { 
         title: 'End-to-end encryption', 
-        desc: 'AES-256 encryption happens before a file ever leaves your device. Storage nodes only ever see ciphertext.',
+        desc: 'Every file is AES-256 encrypted with its own key before it reaches a provider. Storage nodes only ever see ciphertext.',
         visual: (
           <svg className="feature-illustration-svg" viewBox="0 0 100 100" fill="none" width="60" height="60" aria-hidden="true">
             <circle cx="50" cy="50" r="40" stroke="var(--accent)" strokeWidth="2" strokeDasharray="6 6" className="rotate-slow" />
@@ -60,8 +58,8 @@ export const landingContent = {
       { title: 'Paying premium for idle hardware', desc: "Millions of gigabytes sit unused on personal machines, while everyone still pays monthly rates to rent someone else's data center." },
     ],
     steps: [
-      { n: '01', title: 'Upload your file', desc: 'You select a file from the client app. Nothing leaves your device unprotected.' },
-      { n: '02', title: 'Encrypt & shard', desc: 'The file is encrypted client-side (AES-256) and, if large, split into chunks using erasure coding.' },
+      { n: '01', title: 'Upload your file', desc: 'You select a file from the client app and send it to the Shardize server.' },
+      { n: '02', title: 'Encrypt', desc: 'The server encrypts the file with its own AES-256 key before any provider receives it.' },
       { n: '03', title: 'Distribute to nodes', desc: 'Encrypted chunks are pushed across independent storage nodes on the IPFS network — no single node holds the whole file.' },
       { n: '04', title: 'Verify & monitor', desc: 'Nodes are pinged for uptime and issued periodic Proof-of-Storage hash challenges, confirming your data is still intact.' },
       { n: '05', title: 'Retrieve anytime', desc: 'Request your file back — chunks are pulled from the network, reconstructed, and decrypted locally for you.' },

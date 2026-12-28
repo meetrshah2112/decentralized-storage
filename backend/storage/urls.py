@@ -41,4 +41,9 @@ urlpatterns = [
         views.view_file,
         name="view_file",
     ),
+    path(
+        "files/<int:file_id>/delete/",
+        views.delete_file,
+        name="delete_file",
+    ),
 ]

@@ -1,8 +1,6 @@
 from datetime import timedelta
-import io
 
 from django.contrib.auth.models import User
-from django.http import HttpResponse
 from django.utils import timezone
 
 from rest_framework import status
@@ -11,23 +9,20 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
 from rest_framework.response import Response
 
-from .encryption import (
-    encrypt_file,
-    protect_file_key,
-    decrypt_file,
-)
-
-from .provider_selection import select_best_provider_node
-
-from .provider_agent_client import (
-    upload_file_to_provider,
-    download_file_from_provider,
+from .encryption import DecryptionError
+from .provider_agent_client import ProviderAgentError
+from .services import (
+    NoProviderAvailable,
+    file_response,
+    remove_file,
+    store_file,
 )
 
 from .models import (
     StorageNode,
     UploadedFile,
     UserProfile,
+    generate_node_token,
 )
 
 from .serializers import (
@@ -38,6 +33,17 @@ from .serializers import (
     FileUploadSerializer,
     StorageNodeSerializer,
 )
+
+
+def error_response(message, status_code):
+
+    return Response(
+        {
+            "success": False,
+            "message": message,
+        },
+        status=status_code,
+    )
 
 
 # ============================================================
@@ -143,29 +149,6 @@ def api_me(request):
 
 
 # ============================================================
-# PROVIDER SELECTION
-# ============================================================
-
-def get_active_provider_node():
-
-    active_since = timezone.now() - timedelta(seconds=60)
-
-    return (
-        StorageNode.objects.filter(
-            ipfs_status=True,
-            last_heartbeat__gte=active_since,
-        )
-        .exclude(
-            agent_api_url="",
-        )
-        .order_by(
-            "-last_heartbeat",
-        )
-        .first()
-    )
-
-
-# ============================================================
 # FILE LIST
 # ============================================================
 
@@ -215,166 +198,42 @@ def api_file_upload(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    uploaded_file = serializer.validated_data["file"]
+    try:
+        saved_file = store_file(
+            request.user,
+            serializer.validated_data["file"],
+        )
 
-    # --------------------------------------------------------
-    # Select provider
-    # --------------------------------------------------------
+    except NoProviderAvailable as error:
+        return error_response(
+            str(error),
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
-    provider_node = select_best_provider_node(
-        uploaded_file.size
+    except ProviderAgentError as error:
+        return error_response(
+            f"File upload failed: {error}",
+            status.HTTP_502_BAD_GATEWAY,
+        )
+
+    response_serializer = UploadedFileSerializer(
+        saved_file,
+        context={
+            "request": request,
+        },
     )
 
-    if not provider_node:
-        return Response(
-            {
-                "success": False,
-                "message": (
-                    "No active provider node available. "
-                    "Please try again later."
-                ),
-            },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
-    try:
-
-        # ----------------------------------------------------
-        # Read original file
-        # ----------------------------------------------------
-
-        original_data = uploaded_file.read()
-
-        # ----------------------------------------------------
-        # Encrypt file using AES-256-GCM
-        # ----------------------------------------------------
-
-        encrypted_data, file_key, file_nonce = encrypt_file(
-            original_data
-        )
-
-        # ----------------------------------------------------
-        # Protect the file encryption key
-        # ----------------------------------------------------
-
-        encrypted_key, key_nonce = protect_file_key(
-            file_key
-        )
-
-        # ----------------------------------------------------
-        # Create encrypted file object
-        # ----------------------------------------------------
-
-        encrypted_file = io.BytesIO(
-            encrypted_data
-        )
-
-        encrypted_file.name = uploaded_file.name
-
-        # ----------------------------------------------------
-        # Upload encrypted file to provider
-        # ----------------------------------------------------
-
-        provider_result = upload_file_to_provider(
-            provider_node=provider_node,
-            file_obj=encrypted_file,
-            filename=uploaded_file.name,
-        )
-
-        cid = provider_result["cid"]
-
-        # ----------------------------------------------------
-        # Save metadata
-        # ----------------------------------------------------
-
-        saved_file = UploadedFile.objects.create(
-            owner=request.user,
-            provider_node=provider_node,
-            original_filename=uploaded_file.name,
-            cid=cid,
-            file_size=uploaded_file.size,
-            content_type=uploaded_file.content_type or "",
-            encrypted_key=encrypted_key,
-            key_nonce=key_nonce,
-            file_nonce=file_nonce,
-            is_encrypted=True,
-        )
-
-        # ----------------------------------------------------
-        # Update consumer storage
-        # ----------------------------------------------------
-
-        profile = request.user.profile
-
-        profile.storage_used += uploaded_file.size
-
-        profile.save(
-            update_fields=[
-                "storage_used",
-                "updated_at",
-            ]
-        )
-
-        # ----------------------------------------------------
-        # Update provider storage
-        # ----------------------------------------------------
-
-        provider_node.storage_used += uploaded_file.size
-
-        provider_node.save(
-            update_fields=[
-                "storage_used",
-                "updated_at",
-            ]
-        )
-
-        # ----------------------------------------------------
-        # Update provider contribution
-        # ----------------------------------------------------
-
-        provider_profile = provider_node.owner.profile
-
-        provider_profile.storage_contributed += uploaded_file.size
-
-        provider_profile.save(
-            update_fields=[
-                "storage_contributed",
-                "updated_at",
-            ]
-        )
-
-        # ----------------------------------------------------
-        # Serialize response
-        # ----------------------------------------------------
-
-        response_serializer = UploadedFileSerializer(
-            saved_file,
-            context={
-                "request": request,
-            },
-        )
-
-        return Response(
-            {
-                "success": True,
-                "message": (
-                    "File encrypted and uploaded successfully "
-                    "to selected provider node."
-                ),
-                "file": response_serializer.data,
-            },
-            status=status.HTTP_201_CREATED,
-        )
-
-    except Exception as error:
-
-        return Response(
-            {
-                "success": False,
-                "message": f"IPFS upload failed: {error}",
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
+    return Response(
+        {
+            "success": True,
+            "message": (
+                "File encrypted and uploaded successfully "
+                "to selected provider node."
+            ),
+            "file": response_serializer.data,
+        },
+        status=status.HTTP_201_CREATED,
+    )
 
 
 # ============================================================
@@ -418,179 +277,56 @@ def api_file_detail(request, file_id):
 
 
 # ============================================================
-# FILE DOWNLOAD + DECRYPTION
+# FILE DOWNLOAD / VIEW + DECRYPTION
 # ============================================================
+
+def serve_file(request, file_id, as_attachment):
+
+    uploaded_file = UploadedFile.objects.filter(
+        id=file_id,
+        owner=request.user,
+    ).first()
+
+    if not uploaded_file:
+        return error_response(
+            "File not found.",
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    if not uploaded_file.provider_node:
+        return error_response(
+            "Provider node is not available.",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    try:
+        return file_response(uploaded_file, as_attachment)
+
+    except ProviderAgentError as error:
+        return error_response(
+            f"Could not retrieve the file: {error}",
+            status.HTTP_502_BAD_GATEWAY,
+        )
+
+    except DecryptionError as error:
+        return error_response(
+            f"Could not decrypt the file: {error}",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def api_file_download(request, file_id):
 
-    try:
+    return serve_file(request, file_id, as_attachment=True)
 
-        uploaded_file = UploadedFile.objects.get(
-            id=file_id,
-            owner=request.user,
-        )
-
-    except UploadedFile.DoesNotExist:
-
-        return Response(
-            {
-                "success": False,
-                "message": "File not found.",
-            },
-            status=status.HTTP_404_NOT_FOUND,
-        )
-
-    if not uploaded_file.provider_node:
-
-        return Response(
-            {
-                "success": False,
-                "message": "Provider node is not available.",
-            },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
-    try:
-
-        # ----------------------------------------------------
-        # Download encrypted data from provider/IPFS
-        # ----------------------------------------------------
-
-        file_content = download_file_from_provider(
-            provider_node=uploaded_file.provider_node,
-            cid=uploaded_file.cid,
-        )
-
-        # ----------------------------------------------------
-        # Decrypt the file
-        # ----------------------------------------------------
-
-        if uploaded_file.is_encrypted:
-
-            file_content = decrypt_file(
-                encrypted_data=file_content,
-                encrypted_key=uploaded_file.encrypted_key,
-                key_nonce=uploaded_file.key_nonce,
-                file_nonce=uploaded_file.file_nonce,
-            )
-
-        # ----------------------------------------------------
-        # Return original file
-        # ----------------------------------------------------
-
-        response = HttpResponse(
-            file_content,
-            content_type=(
-                uploaded_file.content_type
-                or "application/octet-stream"
-            ),
-        )
-
-        response["Content-Disposition"] = (
-            f'attachment; filename="{uploaded_file.original_filename}"'
-        )
-
-        return response
-
-    except Exception as error:
-
-        return Response(
-            {
-                "success": False,
-                "message": f"File download failed: {error}",
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-
-# ============================================================
-# FILE VIEW + DECRYPTION
-# ============================================================
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def api_file_view(request, file_id):
 
-    try:
-
-        uploaded_file = UploadedFile.objects.get(
-            id=file_id,
-            owner=request.user,
-        )
-
-    except UploadedFile.DoesNotExist:
-
-        return Response(
-            {
-                "success": False,
-                "message": "File not found.",
-            },
-            status=status.HTTP_404_NOT_FOUND,
-        )
-
-    if not uploaded_file.provider_node:
-
-        return Response(
-            {
-                "success": False,
-                "message": "Provider node is not available.",
-            },
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
-    try:
-
-        # ----------------------------------------------------
-        # Download encrypted data from provider/IPFS
-        # ----------------------------------------------------
-
-        file_content = download_file_from_provider(
-            provider_node=uploaded_file.provider_node,
-            cid=uploaded_file.cid,
-        )
-
-        # ----------------------------------------------------
-        # Decrypt the file
-        # ----------------------------------------------------
-
-        if uploaded_file.is_encrypted:
-
-            file_content = decrypt_file(
-                encrypted_data=file_content,
-                encrypted_key=uploaded_file.encrypted_key,
-                key_nonce=uploaded_file.key_nonce,
-                file_nonce=uploaded_file.file_nonce,
-            )
-
-        # ----------------------------------------------------
-        # Return original file for viewing
-        # ----------------------------------------------------
-
-        response = HttpResponse(
-            file_content,
-            content_type=(
-                uploaded_file.content_type
-                or "application/octet-stream"
-            ),
-        )
-
-        response["Content-Disposition"] = (
-            f'inline; filename="{uploaded_file.original_filename}"'
-        )
-
-        return response
-
-    except Exception as error:
-
-        return Response(
-            {
-                "success": False,
-                "message": f"File view failed: {error}",
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
+    return serve_file(request, file_id, as_attachment=False)
 
 
 # ============================================================
@@ -601,69 +337,23 @@ def api_file_view(request, file_id):
 @permission_classes([IsAuthenticated])
 def api_file_delete(request, file_id):
 
-    try:
+    uploaded_file = UploadedFile.objects.filter(
+        id=file_id,
+        owner=request.user,
+    ).first()
 
-        uploaded_file = UploadedFile.objects.get(
-            id=file_id,
-            owner=request.user,
+    if not uploaded_file:
+        return error_response(
+            "File not found.",
+            status.HTTP_404_NOT_FOUND,
         )
 
-    except UploadedFile.DoesNotExist:
-
-        return Response(
-            {
-                "success": False,
-                "message": "File not found.",
-            },
-            status=status.HTTP_404_NOT_FOUND,
-        )
-
-    file_size = uploaded_file.file_size
-
-    provider_node = uploaded_file.provider_node
-
-    # --------------------------------------------------------
-    # Update consumer storage
-    # --------------------------------------------------------
-
-    profile = request.user.profile
-
-    profile.storage_used = max(
-        0,
-        profile.storage_used - file_size,
-    )
-
-    profile.save(
-        update_fields=[
-            "storage_used",
-            "updated_at",
-        ]
-    )
-
-    # --------------------------------------------------------
-    # Update provider storage
-    # --------------------------------------------------------
-
-    if provider_node:
-
-        provider_node.storage_used = max(
-            0,
-            provider_node.storage_used - file_size,
-        )
-
-        provider_node.save(
-            update_fields=[
-                "storage_used",
-                "updated_at",
-            ]
-        )
-
-    uploaded_file.delete()
+    remove_file(uploaded_file)
 
     return Response(
         {
             "success": True,
-            "message": "File record deleted successfully.",
+            "message": "File deleted successfully.",
         }
     )
 
@@ -846,6 +536,48 @@ def api_provider_node_register(request):
             "node": serializer.data,
         },
         status=status.HTTP_201_CREATED,
+    )
+
+
+# ============================================================
+# PROVIDER NODE TOKEN
+# ============================================================
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def api_provider_node_token(request):
+    """
+    GET returns the token the owner's Node Agent needs.
+    POST replaces it, which disconnects any agent using the old one.
+    """
+
+    node = StorageNode.objects.filter(
+        owner=request.user,
+    ).first()
+
+    if not node:
+        return error_response(
+            "No storage node registered.",
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    if request.method == "POST":
+        node.node_token = generate_node_token()
+        node.save(
+            update_fields=[
+                "node_token",
+                "updated_at",
+            ]
+        )
+
+    return Response(
+        {
+            "success": True,
+            "node_token": node.node_token,
+        },
+        headers={
+            "Cache-Control": "no-store",
+        },
     )
 
 

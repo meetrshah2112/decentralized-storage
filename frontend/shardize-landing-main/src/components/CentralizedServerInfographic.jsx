@@ -1,5 +1,3 @@
-import React from 'react';
-
 /**
  * Interactive Centralized Server Infographic representing storage vulnerabilities (data leaks, chain bounds, alert blinking).
  * @returns {React.JSX.Element}

@@ -1,6 +1,7 @@
 import hashlib
 import os
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.conf import settings
 
@@ -9,16 +10,20 @@ NONCE_SIZE = 12
 KEY_SIZE = 32
 
 
+class DecryptionError(Exception):
+    pass
+
+
+def derive_key(secret):
+    return hashlib.sha256(secret.encode("utf-8")).digest()
+
+
 def get_master_key():
     """
-    Creates a stable 256-bit master key from Django SECRET_KEY.
-
-    This master key is used only to protect individual file keys.
+    The 256-bit key that protects individual file keys.
     """
 
-    secret = settings.SECRET_KEY.encode("utf-8")
-
-    return hashlib.sha256(secret).digest()
+    return derive_key(settings.ENCRYPTION_MASTER_KEY)
 
 
 def encrypt_file(file_data):
@@ -81,16 +86,28 @@ def protect_file_key(file_key):
 def recover_file_key(encrypted_key, key_nonce):
     """
     Recover the original file encryption key.
+
+    Falls back to the legacy secrets so that files stored before a master
+    key change stay readable.
     """
 
-    master_key = get_master_key()
+    master_keys = [
+        get_master_key(),
+        *map(derive_key, settings.ENCRYPTION_LEGACY_SECRETS),
+    ]
 
-    aes = AESGCM(master_key)
+    for master_key in master_keys:
+        try:
+            return AESGCM(master_key).decrypt(
+                bytes(key_nonce),
+                bytes(encrypted_key),
+                None,
+            )
+        except InvalidTag:
+            continue
 
-    return aes.decrypt(
-        key_nonce,
-        encrypted_key,
-        None,
+    raise DecryptionError(
+        "The file key cannot be recovered with the configured master key."
     )
 
 
@@ -111,8 +128,13 @@ def decrypt_file(
 
     aes = AESGCM(file_key)
 
-    return aes.decrypt(
-        file_nonce,
-        encrypted_data,
-        None,
-    )
+    try:
+        return aes.decrypt(
+            bytes(file_nonce),
+            encrypted_data,
+            None,
+        )
+    except InvalidTag as error:
+        raise DecryptionError(
+            "The stored file is damaged or has been modified."
+        ) from error

@@ -38,7 +38,7 @@
             <div class="card-body">
                 <p class="text-muted mb-1">IPFS Status</p>
 
-                {% if node.ipfs_status %}
+                {% if node.online and node.ipfs_status %}
                     <h4 class="text-success mb-0">Connected</h4>
                 {% else %}
                     <h4 class="text-danger mb-0">Disconnected</h4>
@@ -126,6 +126,33 @@
 
 </div>
 
+<!-- Node Agent setup -->
+<div class="card shadow-sm border-0 mt-4">
+
+    <div class="card-header bg-white">
+        <strong>Connect your Node Agent</strong>
+    </div>
+
+    <div class="card-body">
+        <p class="text-muted">
+            Save these lines as <code>node_agent/.env</code> on the provider
+            computer, then run <code>python agent.py</code>. If that is a
+            different computer, replace <code>127.0.0.1</code> with this
+            server's LAN address. Keep the token private.
+        </p>
+
+        <details>
+            <summary>Show configuration and token</summary>
+            <pre class="bg-light border rounded p-3 mt-3 mb-0">BACKEND_URL={{ backend_url }}
+NODE_TOKEN={{ node.node_token }}
+HEARTBEAT_INTERVAL=30
+AGENT_HOST=0.0.0.0
+AGENT_PORT=9001</pre>
+        </details>
+    </div>
+
+</div>
+
 <!-- Storage Statistics -->
 <div class="card shadow-sm border-0 mt-4">
 
@@ -171,7 +198,7 @@
         <div class="row mb-3">
             <div class="col-md-4 text-muted">IPFS Status</div>
             <div class="col-md-8">
-                {% if node.ipfs_status %}
+                {% if node.online and node.ipfs_status %}
                     <span class="badge bg-success">Connected</span>
                 {% else %}
                     <span class="badge bg-danger">Disconnected</span>

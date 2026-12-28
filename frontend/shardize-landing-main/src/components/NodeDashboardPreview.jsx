@@ -1,5 +1,15 @@
 import { useState, useEffect } from 'react';
 
+const logTemplates = [
+  () => `[SYNC] Fetching encrypted shard Qm${Math.random().toString(36).substring(2, 8)}...`,
+  () => `[STORAGE] Shard stored successfully. Disk usage: ${(50 + Math.random() * 20).toFixed(1)}%`,
+  () => `[CHALLENGE] incoming proof-of-storage challenge for epoch #${Math.floor(Math.random() * 9000 + 1000)}`,
+  () => `[MATH] SHA-256 hash verified. generating cryptographic proof...`,
+  () => `[OK] Challenge solved successfully in ${Math.floor(Math.random() * 150 + 50)}ms`,
+  () => `[REWARD] +0.0${Math.floor(Math.random() * 8 + 1)} SHARD rewarded to wallet.`,
+  () => `[UPTIME] Heartbeat sent. Latency: ${Math.floor(Math.random() * 30 + 10)}ms. Status: healthy.`
+];
+
 export default function NodeDashboardPreview() {
   const [logs, setLogs] = useState([
     '[SYSTEM] Shardize Node daemon v1.4.0 started.',
@@ -8,16 +18,6 @@ export default function NodeDashboardPreview() {
     '[OK] Proof-of-Storage challenge #2908 solved.',
     '[REWARD] +0.048 SHARD credited to local wallet.',
   ]);
-
-  const logTemplates = [
-    () => `[SYNC] Fetching encrypted shard Qm${Math.random().toString(36).substring(2, 8)}...`,
-    () => `[STORAGE] Shard stored successfully. Disk usage: ${(50 + Math.random() * 20).toFixed(1)}%`,
-    () => `[CHALLENGE] incoming proof-of-storage challenge for epoch #${Math.floor(Math.random() * 9000 + 1000)}`,
-    () => `[MATH] SHA-256 hash verified. generating cryptographic proof...`,
-    () => `[OK] Challenge solved successfully in ${Math.floor(Math.random() * 150 + 50)}ms`,
-    () => `[REWARD] +0.0${Math.floor(Math.random() * 8 + 1)} SHARD rewarded to wallet.`,
-    () => `[UPTIME] Heartbeat sent. Latency: ${Math.floor(Math.random() * 30 + 10)}ms. Status: healthy.`
-  ];
 
   useEffect(() => {
     const interval = setInterval(() => {

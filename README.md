@@ -504,13 +504,15 @@ Encrypted Key + Key Nonce
 Database
 ```
 
-The current development implementation derives the master key from Django's `SECRET_KEY`.
+The master key comes from `ENCRYPTION_MASTER_KEY` in `backend/.env`, separate from Django's `SECRET_KEY`.
 
-### Important production note
+**Back up this value.** Files cannot be decrypted without it.
 
-For production, a dedicated stable encryption master secret should be used instead of deriving the encryption key from `SECRET_KEY`.
+### Changing the master key
 
-Changing the master key would make previously protected file keys impossible to recover.
+1. Move the old value into `ENCRYPTION_LEGACY_SECRETS` (comma-separated, used only for decrypting).
+2. Set a new `ENCRYPTION_MASTER_KEY`.
+3. Run `python manage.py rewrap_file_keys`, then empty `ENCRYPTION_LEGACY_SECRETS`.
 
 ---
 
@@ -808,10 +810,22 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
+Create `backend/.env` with fresh random secrets (an existing file is never overwritten):
+
+```powershell
+python setup_env.py
+```
+
 Run migrations:
 
 ```powershell
 python manage.py migrate
+```
+
+If you are upgrading an installation that already has files, also run this so their keys use the new master key:
+
+```powershell
+python manage.py rewrap_file_keys
 ```
 
 Create an administrator:
@@ -915,7 +929,7 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-Create a `.env` file.
+Create a `.env` file. The Provider dashboard shows the exact contents, including the token, under **Connect your node agent**.
 
 Example:
 
@@ -1014,6 +1028,8 @@ Development configuration is located in:
 ```text
 backend/config/settings.py
 ```
+
+Secrets and allowed addresses are read from `backend/.env` (see `backend/.env.example`). With `DJANGO_DEBUG=True`, localhost and the computer's own LAN addresses are allowed automatically.
 
 Important settings include:
 
@@ -1401,9 +1417,7 @@ DELETE /api/files/<id>/delete/
 
 Authentication required.
 
-The current implementation removes the application's file metadata and updates storage accounting.
-
-IPFS unpinning/lifecycle cleanup is planned for a future version.
+Removes the file record and updates storage accounting. The provider's Node Agent is told to delete the content in its next heartbeat response, and is asked again until it confirms, so this also works while the provider is offline.
 
 ---
 
@@ -1445,6 +1459,17 @@ Example:
   "allocated_storage_gb": 20
 }
 ```
+
+---
+
+## Provider Node Token
+
+```http
+GET  /api/provider/node/token/
+POST /api/provider/node/token/
+```
+
+Authentication required. `GET` returns the token for the user's own node. `POST` replaces it, which disconnects the agent until its `.env` is updated.
 
 ---
 
@@ -1498,6 +1523,7 @@ Requires administrator permissions.
 | POST | `/api/become-provider/` | Yes | Become provider |
 | GET | `/api/provider/node/` | Yes | Get provider node |
 | POST | `/api/provider/node/register/` | Yes | Register node |
+| GET / POST | `/api/provider/node/token/` | Yes | Show / replace node token |
 | GET | `/api/network/stats/` | Yes | Network statistics |
 | GET | `/api/admin/stats/` | Admin | Admin statistics |
 
@@ -1529,6 +1555,8 @@ Used to verify that the Node Agent and local IPFS connection are available.
 POST /upload/
 ```
 
+Requires `Authorization: Bearer <NODE_TOKEN>`.
+
 Form:
 
 ```text
@@ -1546,6 +1574,8 @@ Response contains the generated CID.
 ```http
 GET /download/?cid=<CID>
 ```
+
+Requires `Authorization: Bearer <NODE_TOKEN>`.
 
 Retrieves the requested CID from the provider's local IPFS node.
 
@@ -1627,6 +1657,16 @@ The database stores the CID and encryption metadata rather than the original fil
 ---
 
 # Testing
+
+## Automated tests
+
+```powershell
+cd backend
+python manage.py test
+
+cd ..\node_agent
+python -m unittest tests
+```
 
 ## 1. Django Check
 
@@ -1934,17 +1974,12 @@ Re-replicate
 
 ## 4. Node Agent Security
 
-The current provider upload/download endpoints are intended for controlled development/LAN testing.
+The upload/download endpoints require the node token, but traffic is plain HTTP, so someone able to intercept the LAN could read the token.
 
 Before public deployment they should have:
 
-- Strong authentication
-- Request authorization
 - HTTPS
-- Token validation
 - Rate limiting
-- Input validation
-- Access controls
 
 ---
 
@@ -1968,19 +2003,9 @@ A production architecture should use a secure outbound connection, VPN, tunnel, 
 
 ---
 
-## 7. IPFS Garbage Collection
+## 7. Copies Outside the Provider
 
-Deleting a database record does not currently perform complete IPFS pin/unpin lifecycle management.
-
-Future versions should coordinate:
-
-```text
-Database deletion
-       +
-IPFS unpinning
-       +
-Storage accounting
-```
+Deleting a file removes it from its provider's IPFS node. Copies that other public IPFS peers may have cached cannot be recalled; they remain encrypted.
 
 ---
 
@@ -2029,9 +2054,9 @@ Chunking is planned specifically to address this limitation.
 - [x] Protected encryption keys
 - [x] Web decryption
 - [x] REST API decryption
-- [ ] Dedicated production encryption master secret
-- [ ] Strong Node Agent authentication
-- [ ] Key rotation strategy
+- [x] Dedicated encryption master secret
+- [x] Node Agent token authentication
+- [x] Master key rotation
 
 ## Phase 5 — Distributed Storage
 
@@ -2225,7 +2250,7 @@ file_nonce
 is_encrypted
 ```
 
-Also ensure the Django encryption master secret has not changed.
+Also ensure `ENCRYPTION_MASTER_KEY` in `backend/.env` has not changed. If it has, add the old value to `ENCRYPTION_LEGACY_SECRETS`.
 
 ---
 

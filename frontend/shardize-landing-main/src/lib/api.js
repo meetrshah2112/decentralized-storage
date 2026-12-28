@@ -28,7 +28,7 @@ export function setToken(token) {
  * plain object bodies. FormData bodies (file uploads) are sent
  * as-is so the browser sets the correct multipart boundary.
  */
-async function request(path, { method = 'GET', body, isForm = false } = {}) {
+async function send(path, { method = 'GET', body, isForm = false } = {}) {
   const headers = {};
   const token = getToken();
 
@@ -53,34 +53,35 @@ async function request(path, { method = 'GET', body, isForm = false } = {}) {
     });
   } catch (networkError) {
     throw new Error(
-      `Could not reach the backend at ${API_BASE_URL}. Is the Django server running? (${networkError.message})`
+      `Could not reach the backend at ${API_BASE_URL}. Is the Django server running? (${networkError.message})`,
+      { cause: networkError }
     );
   }
 
-  const contentType = response.headers.get('content-type') || '';
+  if (response.ok) return response;
 
-  if (!contentType.includes('application/json')) {
-    if (!response.ok) {
-      throw new Error(`Request failed with status ${response.status}`);
-    }
-    // Binary response (e.g. file download/view)
-    return response;
-  }
+  // Failed requests normally carry a JSON explanation.
+  const data = await response.json().catch(() => ({}));
+  const error = new Error(
+    data.message ||
+      data.detail ||
+      (data.errors && Object.values(data.errors).flat().join(' ')) ||
+      `Request failed with status ${response.status}`
+  );
+  error.data = data;
+  error.status = response.status;
+  throw error;
+}
 
-  const data = await response.json();
+async function request(path, options) {
+  const response = await send(path, options);
+  return response.json();
+}
 
-  if (!response.ok || data.success === false) {
-    const message =
-      data.message ||
-      (data.errors && JSON.stringify(data.errors)) ||
-      'Request failed.';
-    const error = new Error(message);
-    error.data = data;
-    error.status = response.status;
-    throw error;
-  }
-
-  return data;
+// Kept separate from request() because a stored file can itself be JSON.
+async function requestBlob(path) {
+  const response = await send(path);
+  return response.blob();
 }
 
 // ------------------------------------------------------------
@@ -132,26 +133,11 @@ export const filesApi = {
       method: 'DELETE',
     }),
 
-  // Download/view are authenticated binary endpoints — fetched
-  // directly (with the auth header) rather than via <a href>,
-  // since the backend requires the DRF token to serve the file.
-  downloadBlob: async (fileId) => {
-    const token = getToken();
-    const res = await fetch(`${API_BASE_URL}/files/${fileId}/download/`, {
-      headers: token ? { Authorization: `Token ${token}` } : {},
-    });
-    if (!res.ok) throw new Error('Download failed.');
-    return res.blob();
-  },
+  // Download/view are authenticated binary endpoints, fetched with the
+  // auth header rather than via <a href>.
+  downloadBlob: (fileId) => requestBlob(`/files/${fileId}/download/`),
 
-  viewBlob: async (fileId) => {
-    const token = getToken();
-    const res = await fetch(`${API_BASE_URL}/files/${fileId}/view/`, {
-      headers: token ? { Authorization: `Token ${token}` } : {},
-    });
-    if (!res.ok) throw new Error('Could not open file.');
-    return res.blob();
-  },
+  viewBlob: (fileId) => requestBlob(`/files/${fileId}/view/`),
 };
 
 // ------------------------------------------------------------
@@ -165,6 +151,13 @@ export const providerApi = {
     }),
 
   getNode: () => request('/provider/node/'),
+
+  getNodeToken: () => request('/provider/node/token/'),
+
+  replaceNodeToken: () =>
+    request('/provider/node/token/', {
+      method: 'POST',
+    }),
 
   registerNode: (displayName, allocatedStorageGb) =>
     request('/provider/node/register/', {

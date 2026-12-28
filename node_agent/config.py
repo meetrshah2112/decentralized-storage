@@ -4,12 +4,14 @@ import os
 import socket
 import uuid
 
-load_dotenv()
+load_dotenv(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+)
 
 
-BACKEND_URL = os.getenv("BACKEND_URL")
+BACKEND_URL = os.getenv("BACKEND_URL", "").rstrip("/")
 
-NODE_TOKEN = os.getenv("NODE_TOKEN")
+NODE_TOKEN = os.getenv("NODE_TOKEN", "").strip()
 
 HEARTBEAT_INTERVAL = int(
     os.getenv("HEARTBEAT_INTERVAL", 30)
@@ -23,7 +25,7 @@ AGENT_HOST = os.getenv(
 AGENT_PORT = int(
     os.getenv(
         "AGENT_PORT",
-        9000,
+        9001,
     )
 )
 

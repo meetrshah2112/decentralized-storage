@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { filesApi, providerApi } from '../lib/api';
 import { formatBytes, formatDate, fileExtensionIcon } from '../lib/format';
 import AppTopbar from '../components/AppTopbar';
@@ -27,24 +27,25 @@ export default function Dashboard() {
   const fileInputRef = useRef(null);
 
   const loadFiles = async () => {
-    setLoadingFiles(true);
     try {
       const data = await filesApi.list();
       setFiles(data.files || []);
     } catch (err) {
       setToast({ type: 'error', message: err.message });
-    } finally {
-      setLoadingFiles(false);
     }
   };
 
   useEffect(() => {
-    loadFiles();
+    filesApi
+      .list()
+      .then((data) => setFiles(data.files || []))
+      .catch((err) => setToast({ type: 'error', message: err.message }))
+      .finally(() => setLoadingFiles(false));
   }, []);
 
   const handleFiles = async (fileList) => {
     const file = fileList?.[0];
-    if (!file) return;
+    if (!file || uploading) return;
 
     setUploading(true);
     setToast(null);
@@ -79,6 +80,8 @@ export default function Dashboard() {
   };
 
   const triggerBlobAction = async (fetcher, filename, mode) => {
+    // Opened during the click, because browsers block popups after an await.
+    const viewer = mode === 'view' ? window.open('', '_blank') : null;
     try {
       const blob = await fetcher();
       const url = window.URL.createObjectURL(blob);
@@ -89,11 +92,14 @@ export default function Dashboard() {
         document.body.appendChild(a);
         a.click();
         a.remove();
+      } else if (viewer) {
+        viewer.location.href = url;
       } else {
-        window.open(url, '_blank');
+        throw new Error('Your browser blocked the new tab. Allow pop-ups for this site to view files.');
       }
       setTimeout(() => window.URL.revokeObjectURL(url), 30000);
     } catch (err) {
+      viewer?.close();
       setToast({ type: 'error', message: err.message });
     }
   };
@@ -125,7 +131,7 @@ export default function Dashboard() {
         <div className="app-page-header">
           <h1 className="app-page-title">Your files</h1>
           <p className="app-page-sub">
-            Every file is AES-256-GCM encrypted before it leaves your device and is sharded across the IPFS network.
+            Every file is AES-256-GCM encrypted by the server before it is stored on an IPFS provider node.
           </p>
         </div>
 
@@ -183,6 +189,11 @@ export default function Dashboard() {
               onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
               onDrop={handleDrop}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }}
               role="button"
               tabIndex={0}
             >
@@ -192,11 +203,15 @@ export default function Dashboard() {
                   <>Drag & drop a file here, or <strong style={{ color: 'var(--accent)' }}>browse</strong></>
                 )}
               </div>
-              <div className="upload-hint">Files are encrypted client-side before being shared with any provider node.</div>
+              <div className="upload-hint">Files are encrypted on the server before being sent to any provider node.</div>
               <input
                 ref={fileInputRef}
                 type="file"
-                onChange={(e) => handleFiles(e.target.files)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  handleFiles(e.target.files);
+                  e.target.value = ''; // lets the same file be chosen again
+                }}
                 disabled={uploading}
               />
             </div>
@@ -208,15 +223,15 @@ export default function Dashboard() {
               <div className="info-card">
                 <div className="info-card-icon">🔐</div>
                 <div>
-                  <p className="info-card-title">Encrypted before upload</p>
-                  <p className="info-card-text">Your file is encrypted on your device, then sent to a provider node running IPFS, which returns a unique content identifier (CID).</p>
+                  <p className="info-card-title">Encrypted before storage</p>
+                  <p className="info-card-text">The server encrypts your file with its own key, then sends it to a provider node running IPFS, which returns a unique content identifier (CID).</p>
                 </div>
               </div>
               <div className="info-card">
                 <div className="info-card-icon">🧩</div>
                 <div>
                   <p className="info-card-title">CID-based storage</p>
-                  <p className="info-card-text">Every file gets a content address — the same file always produces the same CID, the core idea behind content-addressed decentralized storage.</p>
+                  <p className="info-card-text">The CID is derived from the stored content. Each upload has its own encryption key, so uploading a file twice gives two different CIDs.</p>
                 </div>
               </div>
             </div>
@@ -241,7 +256,7 @@ export default function Dashboard() {
           <div className="section-heading">
             <div>
               <h2 className="panel-title">Stored files</h2>
-              <p className="panel-sub">Files you've uploaded, encrypted, and pinned across the network.</p>
+              <p className="panel-sub">Files you've uploaded, encrypted and pinned on a provider node.</p>
             </div>
             <span className="badge-dot neutral">{files.length} files</span>
           </div>
